@@ -9,6 +9,7 @@
 import os
 import re
 import sys
+import time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
@@ -31,21 +32,26 @@ def load_switch_driver():
     return driver
 
 
-def capture_device(device, dataset):
+def capture_device(device, dataset, *, attempts=3, retry_delay=2.0):
     driver = load_switch_driver()
     config = driver.load_inventory()[device]
     try:
         user, password = driver.credentials(config)
     except (OSError, ValueError) as exc:
         raise HasivoAccessError("Configured Hasivo credentials are unavailable") from exc
-    switch = driver.HasivoSwitch(device, config["host"], user, password, dry_run=True)
-    try:
-        if dataset == "fdb":
-            return normalize_tables(device, dataset, switch.fetch_mac_table())
-        return normalize_tables(device, dataset, {"ports": switch.fetch_ports(),
-                                                  "vlans": switch.fetch_vlans(), "port_count": switch.nports})
-    finally:
-        switch.s.close()
+    for attempt in range(1, max(1, attempts) + 1):
+        switch = driver.HasivoSwitch(device, config["host"], user, password, dry_run=True)
+        try:
+            if dataset == "fdb":
+                return normalize_tables(device, dataset, switch.fetch_mac_table())
+            return normalize_tables(device, dataset, {"ports": switch.fetch_ports(),
+                                                      "vlans": switch.fetch_vlans(), "port_count": switch.nports})
+        except (OSError, TimeoutError):
+            if attempt >= attempts:
+                raise
+            time.sleep(retry_delay)
+        finally:
+            switch.s.close()
 
 
 def normalize_tables(device, dataset, tables):

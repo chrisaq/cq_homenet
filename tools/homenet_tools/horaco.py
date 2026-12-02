@@ -9,6 +9,7 @@
 from html import unescape
 import os
 import re
+import time
 
 import httpx
 
@@ -82,24 +83,30 @@ def normalize_tables(dataset, tables):
     return result
 
 
-def capture_device(dataset):
+def capture_device(dataset, *, attempts=3, retry_delay=2.0):
     host = os.environ.get("HOMENET_HORACO_HOST", "10.1.0.8")
     if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
         raise ValueError("HORACO requires a management hostname or IPv4 address")
     password = os.environ["HOMENET_HORACO_PASSWORD"]
     user = os.environ.get("HOMENET_HORACO_USER", "admin")
 
-    with httpx.Client(base_url=f"http://{host}", auth=(user, password), trust_env=False,
-                      follow_redirects=False, timeout=10) as client:
-        def page(name, **filters):
-            response = client.get("/protected/webPage.do", params={"pageName": name, **filters})
-            response.raise_for_status()
-            return response.text
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            with httpx.Client(base_url=f"http://{host}", auth=(user, password), trust_env=False,
+                              follow_redirects=False, timeout=10) as client:
+                def page(name, **filters):
+                    response = client.get("/protected/webPage.do", params={"pageName": name, **filters})
+                    response.raise_for_status()
+                    return response.text
 
-        if dataset == "fdb":
-            return normalize_tables(dataset, mac_rows(page("macTable", applyChanges="0",
-                                     ssiMacTablePort="0", ssiMacTableVlan="0", apply="Display")))
-        return normalize_tables(dataset, port_tables(page("portCfg"), page("vlanStatic")))
+                if dataset == "fdb":
+                    return normalize_tables(dataset, mac_rows(page("macTable", applyChanges="0",
+                                             ssiMacTablePort="0", ssiMacTableVlan="0", apply="Display")))
+                return normalize_tables(dataset, port_tables(page("portCfg"), page("vlanStatic")))
+        except (httpx.TransportError, OSError, TimeoutError):
+            if attempt >= attempts:
+                raise
+            time.sleep(retry_delay)
 
 
 def main():

@@ -298,6 +298,31 @@ class HasivoSwitch:
     assert port.data["tagged"] == [15] and port.data["speed_mbps"] == 10000
     assert capture_device("hasivo-dc", "fdb").observations[0].attachment == port.id
 
+    flaky = tmp_path / "flaky_driver"
+    flaky.write_text("""
+calls = 0
+def load_inventory():
+    return {"hasivo-cave": {"host": "example.invalid"}}
+def credentials(config):
+    return ("tester", "fixture")
+class HasivoSwitch:
+    nports = 1
+    def __init__(self, name, host, user, password, dry_run):
+        self.s = self
+    def close(self): pass
+    def fetch_ports(self):
+        global calls
+        calls += 1
+        if calls == 1:
+            raise TimeoutError("cold connect timeout")
+        return {1: {"link": "Link Up", "speed": "2500M", "pvid": 1}}
+    def fetch_vlans(self):
+        return {1: {"tagged": set(), "untagged": {1}}}
+""")
+    monkeypatch.setenv("HOMENET_HASIVO_DRIVER", str(flaky))
+    retried = capture_device("hasivo-cave", "ports", attempts=2, retry_delay=0)
+    assert retried.records[1].id == "port:hasivo-cave/1"
+
 
 def test_native_fixture_replay_uses_live_normalizer_and_rejects_partial_pages():
     from homenet_tools.commands import normalize_saved

@@ -31,7 +31,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: capture
-              image: registry.k8s.int.kotelett.no/homenet-importer@sha256:e195d87afdaa20d95272723e799fa3488fc24337c54ba667fe55aa510df07f22
+              image: registry.k8s.int.kotelett.no/homenet-importer@sha256:e04160e79694dbce1d4adf7a03cdaeb285d1e1120afbb5a58c2abb9b9c61ced6
               command: ["/bin/sh", "-c"]
               args:
                 - |
