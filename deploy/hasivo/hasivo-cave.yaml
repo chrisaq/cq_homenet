@@ -1,0 +1,124 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: hasivo-cave
+  namespace: homenet
+spec:
+  schedule: "25 3 * * *"
+  timeZone: Europe/Oslo
+  suspend: true
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 900
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 180
+      template:
+        metadata:
+          labels:
+            app: homenet-importer
+            homenet-source: hasivo-cave
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: capture
+              image: registry.k8s.int.kotelett.no/homenet-importer@sha256:34fbbbf8173edddd94b1ab0b303f1684614b6ae0ac36154ce69636f9ef462f0c
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  failed=0
+                  cq_homenet_hasivo capture ports hasivo-cave --submit || failed=1
+                  cq_homenet_hasivo capture fdb hasivo-cave --submit || failed=1
+                  exit "$failed"
+              env:
+                - name: HOMENET_API_URL
+                  value: https://homenet.k8s.int.kotelett.no
+                - name: CQ_HASIVO_CONFIG
+                  value: /etc/homenet/hasivo.toml
+              envFrom:
+                - secretRef:
+                    name: homenet-hasivo-cave
+              volumeMounts:
+                - name: switch-config
+                  mountPath: /etc/homenet
+                  readOnly: true
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests:
+                  cpu: 20m
+                  memory: 48Mi
+                limits:
+                  memory: 128Mi
+          volumes:
+            - name: switch-config
+              configMap:
+                name: homenet-hasivo-cave
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: homenet-hasivo-cave
+  namespace: homenet
+data:
+  hasivo.toml: |
+    [switches.hasivo-cave]
+    host = "10.1.0.6"
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: homenet-hasivo-cave
+  namespace: homenet
+spec:
+  podSelector:
+    matchLabels:
+      app: homenet-importer
+      homenet-source: hasivo-cave
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.1.0.6/32
+      ports:
+        - protocol: TCP
+          port: 80
+    - to:
+        - ipBlock:
+            cidr: 10.1.10.10/32
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+      ports:
+        - protocol: TCP
+          port: 8443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

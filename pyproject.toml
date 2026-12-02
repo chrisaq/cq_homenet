@@ -1,0 +1,31 @@
+[project]
+name = "cq-homenet"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "alembic>=1.14,<2",
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "cq-homenet-tools",
+  "pwdlib[argon2]>=0.2,<1",
+  "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+importers = ["cq-homenet-tools[hasivo]"]
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]
+
+[project.scripts]
+homenet = "homenet.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["homenet"]
+
+[tool.uv.sources]
+cq-homenet-tools = { path = "tools", editable = true }

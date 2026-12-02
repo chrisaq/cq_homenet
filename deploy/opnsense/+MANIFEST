@@ -1,0 +1,9 @@
+name: cq-homenet-acl
+version: "1.0.4"
+origin: local/cq-homenet-acl
+comment: Exact API read permissions for Homenet inventory
+desc: Installs the Homenet read-route ACL as a separate OPNsense module.
+maintainer: homelab
+www: https://docs.opnsense.org/development/components/acl.html
+prefix: /usr/local
+arch: "*"

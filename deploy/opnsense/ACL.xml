@@ -1,0 +1,35 @@
+<acl>
+    <page-cq-homenet-read>
+        <name>Homenet: Inventory reads</name>
+        <patterns>
+            <pattern>api/diagnostics/interface/get_interface_config</pattern>
+            <pattern>api/diagnostics/interface/get_routes</pattern>
+            <pattern>api/routing/settings/search_gateway</pattern>
+            <pattern>api/routing/settings/search_gateway?current=*&amp;rowCount=*</pattern>
+            <pattern>api/firewall/source_nat/get</pattern>
+            <pattern>api/firewall/source_nat/search_rule</pattern>
+            <pattern>api/firewall/source_nat/search_rule?current=*&amp;rowCount=*</pattern>
+            <pattern>api/firewall/migration/count_outbound</pattern>
+            <pattern>api/firewall/migration/download_outbound</pattern>
+            <pattern>api/interfaces/vlan_settings/search_item</pattern>
+            <pattern>api/interfaces/vlan_settings/search_item?current=*&amp;rowCount=*</pattern>
+            <pattern>api/firewall/filter/search_rule</pattern>
+            <pattern>api/firewall/filter/search_rule?current=*&amp;rowCount=*</pattern>
+            <pattern>api/firewall/alias/search_item</pattern>
+            <pattern>api/firewall/alias/search_item?current=*&amp;rowCount=*</pattern>
+            <pattern>api/diagnostics/interface/search_arp</pattern>
+            <pattern>api/diagnostics/interface/search_arp?current=*&amp;rowCount=*</pattern>
+            <pattern>api/diagnostics/interface/search_ndp</pattern>
+            <pattern>api/diagnostics/interface/search_ndp?current=*&amp;rowCount=*</pattern>
+            <pattern>api/dnsmasq/leases/search</pattern>
+            <pattern>api/dnsmasq/leases/search?current=*&amp;rowCount=*</pattern>
+            <pattern>api/dnsmasq/settings/search_range</pattern>
+            <pattern>api/dnsmasq/settings/search_range?current=*&amp;rowCount=*</pattern>
+            <pattern>api/dnsmasq/settings/search_host</pattern>
+            <pattern>api/dnsmasq/settings/search_host?current=*&amp;rowCount=*</pattern>
+            <pattern>api/dnsmasq/service/status</pattern>
+            <pattern>api/firewall/migration/count_rules</pattern>
+            <pattern>api/firewall/migration/download_rules</pattern>
+        </patterns>
+    </page-cq-homenet-read>
+</acl>

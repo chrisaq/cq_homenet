@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: homenet
+  namespace: homenet
+spec:
+  template:
+    spec:
+      hostAliases:
+        - ip: 10.1.0.1
+          hostnames:
+            - opnsense.internal
+      containers:
+        - name: homenet
+          env:
+            - name: HOMENET_OPNSENSE_CA_FILE
+              value: /etc/homenet/opnsense/router-ca.pem
+          volumeMounts:
+            - name: opnsense-ca
+              mountPath: /etc/homenet/opnsense
+              readOnly: true
+      volumes:
+        - name: opnsense-ca
+          configMap:
+            name: homenet-opnsense-ca
