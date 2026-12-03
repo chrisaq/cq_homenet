@@ -957,14 +957,44 @@ def test_floorplan_validation_and_colocated_placements(client):
     assert client.delete("/api/v1/inventory/device:sw1", headers=HEADERS).status_code == 200
     assert client.get("/api/v1/floorplan").json()["placements"] == []
 
-    # Viewer cannot modify floorplan or placements
+    # Removing a level in PUT /floorplan prunes orphaned placements on that level
+    assert client.put(
+        "/api/v1/placements/device:ap1",
+        headers=HEADERS,
+        json={"level_id": "lvl_house_1", "x_m": 1.5, "y_m": 1.5, "location_segments": ["House_upper", "bedroom"]},
+    ).status_code == 200
+    trimmed = _sample_siteplan()
+    trimmed["levels"] = [lvl for lvl in trimmed["levels"] if lvl["id"] != "lvl_house_1"]
+    trimmed["zones"] = [z for z in trimmed["zones"] if z["level_id"] != "lvl_house_1"]
+    trimmed["fixtures"] = [f for f in trimmed["fixtures"] if f["connects_level_id"] != "lvl_house_1"]
+    res_trim = client.put("/api/v1/floorplan", headers=HEADERS, json=trimmed)
+    assert res_trim.status_code == 200, res_trim.text
+    assert res_trim.json()["placements"] == []
+
+    # Viewer cannot modify or delete floorplan or placements
     assert login(client, "reader").status_code == 200
     assert client.get("/api/v1/floorplan").status_code == 200
     assert client.put("/api/v1/floorplan", headers=HEADERS, json=plan).status_code == 403
+    assert client.delete("/api/v1/floorplan", headers=HEADERS).status_code == 403
     assert client.put(
         "/api/v1/placements/device:ap1",
         headers=HEADERS,
         json={"level_id": "lvl_house_0", "x_m": 1, "y_m": 1, "location_segments": ["House_ground"]},
     ).status_code == 403
+
+    # Admin DELETE /floorplan wipes plan and placements cleanly
+    assert login(client).status_code == 200
+    assert client.put(
+        "/api/v1/placements/device:ap1",
+        headers=HEADERS,
+        json={"level_id": "lvl_house_0", "x_m": 2.0, "y_m": 1.5, "location_segments": ["House_ground", "bedroom"]},
+    ).status_code == 200
+    deleted = client.delete("/api/v1/floorplan", headers=HEADERS)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["plan"] is None
+    assert deleted.json()["placements"] == []
+    after_del = client.get("/api/v1/floorplan").json()
+    assert after_del["plan"] is None
+    assert after_del["placements"] == []
 
 

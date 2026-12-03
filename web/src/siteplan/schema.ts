@@ -191,6 +191,48 @@ export function parseDottedLocation(raw: string): { segments: string[]; error: s
   return { segments, error: null };
 }
 
+export const FLOOR_OPTIONS: ReadonlyArray<{ ordinal: number; label: string; shortLabel: string }> = [
+  { ordinal: -2, label: 'Basement 2 (2 below ground)', shortLabel: 'Basement 2' },
+  { ordinal: -1, label: 'Basement (below ground)', shortLabel: 'Basement' },
+  { ordinal: 0, label: '1st floor (ground level)', shortLabel: '1st floor' },
+  { ordinal: 1, label: '2nd floor (1st above ground)', shortLabel: '2nd floor' },
+  { ordinal: 2, label: '3rd floor', shortLabel: '3rd floor' },
+  { ordinal: 3, label: '4th floor', shortLabel: '4th floor' },
+  { ordinal: 4, label: '5th floor', shortLabel: '5th floor' },
+];
+
+/**
+ * Normal Norwegian floor naming:
+ * ordinal 0 = 1st floor (ground level), 1 = 2nd floor, 2 = 3rd floor, -1 = Basement.
+ */
+export function floorLabel(ordinal: number): string {
+  if (ordinal === -1) return 'Basement';
+  if (ordinal < -1) return `Basement ${Math.abs(ordinal)}`;
+  const n = ordinal + 1;
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th floor`;
+  switch (n % 10) {
+    case 1: return `${n}st floor`;
+    case 2: return `${n}nd floor`;
+    case 3: return `${n}rd floor`;
+    default: return `${n}th floor`;
+  }
+}
+
+export function floorSlugSuffix(ordinal: number): string {
+  if (ordinal === -1) return 'basement';
+  if (ordinal < -1) return `basement_${Math.abs(ordinal)}`;
+  const n = ordinal + 1;
+  const mod100 = n % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
+  switch (n % 10) {
+    case 1: return `${n}st`;
+    case 2: return `${n}nd`;
+    case 3: return `${n}rd`;
+    default: return `${n}th`;
+  }
+}
+
 export function slugifySegment(label: string): string {
   const cleaned = label.trim().replace(/\.+/g, '_').replace(/\s+/g, '_').replace(/[^A-Za-z0-9_-]+/g, '');
   return cleaned || 'zone';
@@ -393,7 +435,7 @@ export function createBlankSitePlan(name = 'My Property'): SitePlan {
     ],
     levels: [
       { id: 'lvl:site', building_id: null, name: 'Outside & Garden', ordinal: 0, elevation_m: 0, ceiling_height_m: null, path_prefix: [] },
-      { id: 'lvl:house-0', building_id: 'bld:house', name: 'Ground Floor', ordinal: 0, elevation_m: 0, ceiling_height_m: 2.4, path_prefix: ['House_ground'] },
+      { id: 'lvl:house-0', building_id: 'bld:house', name: '1st Floor', ordinal: 0, elevation_m: 0, ceiling_height_m: 2.4, path_prefix: ['House_1st'] },
     ],
     walls: [
       { id: 'w-h0-n', level_id: 'lvl:house-0', a: [0, 0], b: [10, 0], thickness_m: 0.24, kind: 'exterior', openings: [] },
@@ -433,9 +475,9 @@ export function createSampleSitePlan(): SitePlan {
     ],
     levels: [
       { id: 'lvl:site', building_id: null, name: 'Outside & Garden', ordinal: 0, elevation_m: 0, ceiling_height_m: null, path_prefix: [] },
-      { id: 'lvl:house-0', building_id: 'bld:house', name: 'Ground Floor', ordinal: 0, elevation_m: 0, ceiling_height_m: 2.4, path_prefix: ['House_ground'] },
+      { id: 'lvl:house-0', building_id: 'bld:house', name: '1st Floor', ordinal: 0, elevation_m: 0, ceiling_height_m: 2.4, path_prefix: ['House_ground'] },
       { id: 'lvl:house-1', building_id: 'bld:house', name: '2nd Floor', ordinal: 1, elevation_m: 2.7, ceiling_height_m: 2.4, path_prefix: ['House_2nd'] },
-      { id: 'lvl:garage-0', building_id: 'bld:garage', name: 'Garage', ordinal: 0, elevation_m: 0, ceiling_height_m: 2.6, path_prefix: ['Garage'] },
+      { id: 'lvl:garage-0', building_id: 'bld:garage', name: 'Garage — 1st Floor', ordinal: 0, elevation_m: 0, ceiling_height_m: 2.6, path_prefix: ['Garage'] },
     ],
     walls: [
       // Property fence

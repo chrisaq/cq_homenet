@@ -9,7 +9,7 @@
   } from '../../siteplan/schema.ts';
   import {
     buildLocationTree, createBlankSitePlan, createSampleSitePlan,
-    resolveZonePaths, validateSitePlan,
+    floorLabel, resolveZonePaths, validateSitePlan,
   } from '../../siteplan/schema.ts';
   import {
     buildingBounds, clusterPlacedItems, distanceM, formatLengthM,
@@ -63,6 +63,8 @@
   let sidebarTab = $state<'tree' | 'devices'>('tree');
   let highlightedRecordId = $state<string | null>(null);
   let highlightedZoneId = $state<string | null>(null);
+  let confirmDeletePlan = $state(false);
+  let deletingPlan = $state(false);
 
   // Interactive placement / popover state
   let placingRecordId = $state<string | null>(null);
@@ -172,6 +174,13 @@
     if (!plan) return;
     void scope;
     fitToView();
+  });
+
+  // Keep activeOrdinal valid if stories are deleted
+  $effect(() => {
+    if (storyOrdinals.length > 0 && !storyOrdinals.includes(activeOrdinal)) {
+      activeOrdinal = storyOrdinals.includes(0) ? 0 : storyOrdinals[0];
+    }
   });
 
   // Sync activeLevelId when switching building or story
@@ -375,6 +384,7 @@
       const lvl = levelById.get(item.level_id);
       if (!lvl) return null;
       if (!lvl.building_id) return [item.x_m, item.y_m];
+      if (lvl.ordinal !== activeOrdinal) return null;
       const bld = buildingById.get(lvl.building_id);
       return bld ? localToSite([item.x_m, item.y_m], bld) : null;
     };
@@ -423,10 +433,7 @@
       }
     }
     for (const bld of plan.buildings) {
-      const bLevels = plan.levels.filter(l => l.building_id === bld.id);
-      const lvl = bLevels.find(l => l.ordinal === activeOrdinal)
-        ?? bLevels.find(l => l.ordinal === 0)
-        ?? bLevels[0];
+      const lvl = buildingActiveLevel(bld);
       if (!lvl) continue;
       const bItems = placedItems.filter(i => i.level_id === lvl.id);
       for (const c of clusterPlacedItems(bItems, 0.45)) {
@@ -485,11 +492,7 @@
   }
 
   function storyLabel(ordinal: number): string {
-    if (ordinal === 0) return 'Ground floor';
-    if (ordinal < 0) return `Basement ${Math.abs(ordinal)}`;
-    if (ordinal === 1) return '2nd floor';
-    if (ordinal === 2) return '3rd floor';
-    return `Floor ${ordinal + 1}`;
+    return floorLabel(ordinal);
   }
 
   function pinGlyph(item: PlacedItem): string {
@@ -588,12 +591,38 @@
     return node.itemIds.length + node.children.reduce((acc, ch) => acc + countTreeItems(ch), 0);
   }
 
+  async function handleDeletePlan() {
+    deletingPlan = true;
+    try {
+      await onRun(async () => {
+        await api('/floorplan', 'DELETE');
+        confirmDeletePlan = false;
+        editMode = false;
+        scope = 'overview';
+        activeOrdinal = 0;
+        activeLevelId = null;
+        activeCluster = null;
+        await onReloadAll();
+        onNotice('Floor plan deleted.');
+      });
+    } finally {
+      deletingPlan = false;
+    }
+  }
+
   function buildingActiveLevel(bld: Building): Level | undefined {
     if (!plan) return undefined;
-    const bLevels = plan.levels.filter(l => l.building_id === bld.id);
-    return bLevels.find(l => l.ordinal === activeOrdinal)
-      ?? bLevels.find(l => l.ordinal === 0)
-      ?? bLevels[0];
+    return plan.levels.find(l => l.building_id === bld.id && l.ordinal === activeOrdinal);
+  }
+
+  function buildingMissingFloorSummary(bld: Building): string {
+    if (!plan) return 'No floor';
+    const bLevels = plan.levels
+      .filter(l => l.building_id === bld.id)
+      .sort((a, b) => a.ordinal - b.ordinal);
+    if (!bLevels.length) return 'No floors';
+    if (bLevels.length === 1) return `${floorLabel(bLevels[0].ordinal)} only`;
+    return `${floorLabel(bLevels[0].ordinal)}–${floorLabel(bLevels[bLevels.length - 1].ordinal)}`;
   }
 </script>
 
@@ -890,6 +919,7 @@
       await savePlanToServer(updated);
       editMode = false;
     }}
+    onDeletePlan={() => { confirmDeletePlan = true; }}
     onCancel={() => { editMode = false; }}
   />
 {:else}
@@ -1011,6 +1041,9 @@
             Import JSON
             <input type="file" accept="application/json,.json" onchange={handleImportJson} hidden />
           </label>
+          <button type="button" class="danger fp-btn-sm" onclick={() => { confirmDeletePlan = true; }}>
+            Delete plan
+          </button>
         {/if}
         <button type="button" class="light fp-btn-sm" onclick={exportJson}>Export JSON</button>
         <button type="button" class="light fp-btn-sm" onclick={exportSvg}>Export SVG</button>
@@ -1088,18 +1121,88 @@
               {@const bLvl = buildingActiveLevel(bld)}
               {@const bounds = buildingBounds(bld)}
               {@const bCenter: Point2D = [bounds.minX + bounds.width / 2, bounds.minY + bounds.height / 2]}
-              {@const pillLabel = `${bld.name}${bLvl ? ` · ${storyLabel(bLvl.ordinal)}` : ''}`}
-              {@const pillW = Math.max(3.6, pillLabel.length * 0.23 + 0.85)}
+              {@const pillLabel = bLvl ? `${bld.name} · ${storyLabel(bLvl.ordinal)}` : `${bld.name} · ${buildingMissingFloorSummary(bld)}`}
+              {@const pillW = Math.max(3.6, pillLabel.length * 0.22 + 0.85)}
               <g transform={`translate(${bld.origin_m[0]}, ${bld.origin_m[1]}) rotate(${bld.rotation_deg})`}>
-                <polygon
-                  points={polygonPointsAttr(bld.footprint)}
-                  fill="#ffffff"
-                  stroke="#9eb2ba"
-                  stroke-width="0.06"
-                  filter="url(#fp-building-shadow)"
-                />
                 {#if bLvl}
+                  <polygon
+                    points={polygonPointsAttr(bld.footprint)}
+                    fill="#ffffff"
+                    stroke="#9eb2ba"
+                    stroke-width="0.06"
+                    filter="url(#fp-building-shadow)"
+                  />
                   {@render renderLevelGeometry(bLvl, false, showDimensions, bCenter)}
+                {:else}
+                  <!-- Architectural roof silhouette for buildings without this story level -->
+                  <g
+                    class="fp-roof-silhouette"
+                    role="button"
+                    tabindex="0"
+                    aria-label={`Open ${bld.name}`}
+                    onclick={() => { scope = bld.id; activeCluster = null; }}
+                    onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { scope = bld.id; activeCluster = null; } }}
+                  >
+                    <polygon
+                      points={polygonPointsAttr(bld.footprint)}
+                      fill="#e8eeef"
+                      fill-opacity="0.72"
+                      stroke="#92a6ae"
+                      stroke-width="0.08"
+                      stroke-dasharray="0.28 0.16"
+                    />
+                    <line
+                      x1={bounds.minX} y1={bCenter[1]}
+                      x2={bounds.maxX} y2={bCenter[1]}
+                      stroke="#b2c2c8"
+                      stroke-width="0.05"
+                    />
+                    <line
+                      x1={bounds.minX} y1={bounds.minY}
+                      x2={bounds.minX + Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
+                      stroke="#c4d1d6"
+                      stroke-width="0.04"
+                    />
+                    <line
+                      x1={bounds.minX} y1={bounds.maxY}
+                      x2={bounds.minX + Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
+                      stroke="#c4d1d6"
+                      stroke-width="0.04"
+                    />
+                    <line
+                      x1={bounds.maxX} y1={bounds.minY}
+                      x2={bounds.maxX - Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
+                      stroke="#c4d1d6"
+                      stroke-width="0.04"
+                    />
+                    <line
+                      x1={bounds.maxX} y1={bounds.maxY}
+                      x2={bounds.maxX - Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
+                      stroke="#c4d1d6"
+                      stroke-width="0.04"
+                    />
+                    <text
+                      x={bCenter[0]}
+                      y={bCenter[1] - 0.22}
+                      text-anchor="middle"
+                      dominant-baseline="middle"
+                      font-size="0.42"
+                      font-weight="650"
+                      fill="#516872"
+                    >
+                      {bld.name}
+                    </text>
+                    <text
+                      x={bCenter[0]}
+                      y={bCenter[1] + 0.34}
+                      text-anchor="middle"
+                      dominant-baseline="middle"
+                      font-size="0.28"
+                      fill="#6c818a"
+                    >
+                      No {storyLabel(activeOrdinal)} ({buildingMissingFloorSummary(bld)})
+                    </text>
+                  </g>
                 {/if}
                 <!-- Building header pill positioned cleanly above north edge -->
                 <g
@@ -1116,7 +1219,7 @@
                     width={pillW}
                     height="0.64"
                     rx="0.24"
-                    fill="#14282f"
+                    fill={bLvl ? '#14282f' : '#5a7079'}
                     fill-opacity="0.92"
                   />
                   <text
@@ -1443,4 +1546,39 @@
       onClose={() => { placementModal = null; }}
     />
   {/if}
+{/if}
+
+{#if confirmDeletePlan && plan}
+  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+  <div class="fp-modal-backdrop" role="dialog" aria-modal="true" aria-label="Delete floor plan" tabindex="-1" onclick={e => { if (e.target === e.currentTarget && !deletingPlan) confirmDeletePlan = false; }} onkeydown={e => { if (e.key === 'Escape' && !deletingPlan) confirmDeletePlan = false; }}>
+    <div class="fp-modal">
+      <header class="fp-modal-head">
+        <div>
+          <span class="muted">Permanent action</span>
+          <h3>Delete floor plan "{plan.name}"?</h3>
+        </div>
+        <button type="button" class="close" aria-label="Cancel delete" onclick={() => { confirmDeletePlan = false; }} disabled={deletingPlan}>×</button>
+      </header>
+      <div class="fp-modal-body">
+        <p>
+          This will permanently delete the floor plan geometry (all buildings, stories, walls, zones, and fixtures)
+          {#if placements.length > 0}
+            and clear <strong>{placements.length}</strong> placed {placements.length === 1 ? 'device' : 'devices'} from the floor plan.
+          {:else}
+            so you can start fresh or import another <span class="mono">siteplan.v1.json</span>.
+          {/if}
+        </p>
+        <p class="muted fp-hint">Tip: you can click <strong>Export JSON</strong> first if you want a backup copy.</p>
+        <footer class="fp-modal-foot">
+          <span></span>
+          <div class="fp-modal-actions">
+            <button type="button" class="light" onclick={() => { confirmDeletePlan = false; }} disabled={deletingPlan}>Cancel</button>
+            <button type="button" class="danger" onclick={handleDeletePlan} disabled={deletingPlan}>
+              {deletingPlan ? 'Deleting…' : 'Delete floor plan'}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </div>
 {/if}

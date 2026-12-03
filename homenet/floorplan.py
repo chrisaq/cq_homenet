@@ -261,8 +261,23 @@ def save_floorplan(db, plan: SitePlan, actor: str) -> tuple[SitePlan, str]:
         updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
         (PLAN_ID, plan.version, encoded, at, actor),
     )
+    valid_levels = {lvl.id for lvl in plan.levels}
+    for row in db.execute("SELECT record_id, level_id FROM device_placements").fetchall():
+        if row["level_id"] not in valid_levels:
+            db.execute("DELETE FROM device_placements WHERE record_id=?", (row["record_id"],))
     store.audit(db, actor, "edit-floorplan", PLAN_ID, previous["payload"] if previous else None, encoded)
     return plan, at
+
+
+def delete_floorplan(db, actor: str) -> bool:
+    previous = db.execute("SELECT payload FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()
+    placement_count = db.execute("SELECT COUNT(*) FROM device_placements").fetchone()[0]
+    if not previous and placement_count == 0:
+        return False
+    db.execute("DELETE FROM floorplans WHERE id=?", (PLAN_ID,))
+    db.execute("DELETE FROM device_placements")
+    store.audit(db, actor, "delete-floorplan", PLAN_ID, previous["payload"] if previous else None, None)
+    return True
 
 
 def _placement_from_row(row) -> DevicePlacement:

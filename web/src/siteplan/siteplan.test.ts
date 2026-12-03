@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildLocationTree,
   createSampleSitePlan,
+  floorLabel,
   parseDottedLocation,
   resolveZonePaths,
   validateSitePlan,
@@ -47,6 +48,15 @@ describe('siteplan schema & validation', () => {
     });
     const errors = validateSitePlan(plan);
     assert.ok(errors.some(e => e.includes('House_ground.bedroom')));
+  });
+
+  it('formats Norwegian floor labels starting at 1st floor for ground level', () => {
+    assert.equal(floorLabel(-2), 'Basement 2');
+    assert.equal(floorLabel(-1), 'Basement');
+    assert.equal(floorLabel(0), '1st floor');
+    assert.equal(floorLabel(1), '2nd floor');
+    assert.equal(floorLabel(2), '3rd floor');
+    assert.equal(floorLabel(3), '4th floor');
   });
 
   it('validates dotted location paths matching chains-automation ADR 0004', () => {

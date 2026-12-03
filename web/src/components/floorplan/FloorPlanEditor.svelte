@@ -4,7 +4,7 @@
     Building, Fixture, FixtureKind, Level, Opening, Point2D, SitePlan, Wall, Zone, ZoneKind,
   } from '../../siteplan/schema.ts';
   import {
-    resolveZonePaths, slugifySegment, validateSitePlan,
+    FLOOR_OPTIONS, floorLabel, floorSlugSuffix, resolveZonePaths, slugifySegment, validateSitePlan,
   } from '../../siteplan/schema.ts';
   import {
     buildingBounds, distanceM, formatLengthM, polygonAreaM2, polygonCentroid,
@@ -35,11 +35,13 @@
     initialPlan,
     initialLevelId = null,
     onSave,
+    onDeletePlan,
     onCancel,
   }: {
     initialPlan: SitePlan;
     initialLevelId?: string | null;
     onSave: (plan: SitePlan) => Promise<void>;
+    onDeletePlan?: () => void;
     onCancel: () => void;
   } = $props();
 
@@ -47,7 +49,7 @@
   let activeLevelId = $state<string>(untrack(() => (
     initialLevelId && initialPlan.levels.some(l => l.id === initialLevelId)
       ? initialLevelId
-      : (initialPlan.levels[0]?.id ?? 'lvl_outdoor')
+      : (initialPlan.levels[0]?.id ?? 'lvl:site')
   )));
 
   let tool = $state<Tool>('select');
@@ -72,34 +74,39 @@
   let hoveredWallId = $state<string | null>(null);
   let hoveredOpeningPos = $state<{ wallId: string; offsetM: number; pt: Point2D } | null>(null);
 
-  // Dragging fixture or wall vertex
+  // Active drag state (tracks whether undo has been pushed on first real move)
   let dragState = $state<
     | { kind: 'pan'; startClient: Point2D; startView: { x: number; y: number } }
-    | { kind: 'fixture'; id: string; offsetX: number; offsetY: number }
-    | { kind: 'wall_end'; id: string; end: 'a' | 'b' }
+    | { kind: 'fixture'; id: string; offsetX: number; offsetY: number; moved: boolean }
+    | { kind: 'wall_end'; id: string; end: 'a' | 'b'; moved: boolean }
+    | { kind: 'wall_body'; id: string; startWorld: Point2D; origA: Point2D; origB: Point2D; moved: boolean }
+    | { kind: 'zone_vertex'; id: string; index: number; moved: boolean }
+    | { kind: 'zone_body'; id: string; startWorld: Point2D; origPoly: Point2D[]; moved: boolean }
+    | { kind: 'building_body'; id: string; offsetX: number; offsetY: number; moved: boolean }
     | null
   >(null);
 
   // Blueprint trace image (client-side only)
   let blueprintUrl = $state<string | null>(null);
   let blueprintOpacity = $state(0.35);
-  let blueprintScale = $state(1); // meters per SVG unit (starts at 10m wide)
+  let blueprintScale = $state(1);
   let blueprintOffset = $state<Point2D>([0, 0]);
   let blueprintNatSize = $state<{ w: number; h: number }>({ w: 1000, h: 700 });
   let calPoints = $state<Point2D[]>([]);
   let calKnownMeters = $state('5.0');
 
-  // Add building / Add story quick panel
+  // Add building / Add story quick panels
   let showAddBuilding = $state(false);
   let newBuildingName = $state('Annex');
   let newBuildingW = $state(6);
   let newBuildingH = $state(5);
+
   let showAddLevel = $state(false);
-  let newLevelName = $state('2nd Floor');
   let newLevelBuildingId = $state<string>('');
   let newLevelOrdinal = $state(1);
-  let newLevelElevation = $state(2.8);
-  let newLevelPrefix = $state('House_upper');
+  let newLevelName = $state('2nd Floor');
+  let newLevelElevation = $state(2.7);
+  let newLevelPrefix = $state('House_2nd');
 
   // Viewport (in meters)
   let svgEl: SVGSVGElement | undefined = $state();
@@ -136,11 +143,13 @@
     selection?.type === 'building' ? draft.buildings.find(b => b.id === selection!.id) ?? null : null,
   );
 
-  // Sync new level defaults
-  $effect(() => {
-    if (activeBuilding && !newLevelBuildingId) {
-      newLevelBuildingId = activeBuilding.id;
-    }
+  // Check if newLevelBuildingId + newLevelOrdinal already exists
+  const duplicateStoryWarning = $derived.by(() => {
+    if (!showAddLevel || !newLevelBuildingId) return '';
+    const existing = draft.levels.find(
+      l => l.building_id === newLevelBuildingId && l.ordinal === Number(newLevelOrdinal),
+    );
+    return existing ? `This building already has a ${floorLabel(Number(newLevelOrdinal))} ("${existing.name}").` : '';
   });
 
   function uid(prefix: string): string {
@@ -159,6 +168,10 @@
     redoStack = [...redoStack, structuredClone($state.snapshot(draft))];
     undoStack = undoStack.slice(0, -1);
     draft = prev;
+    if (!draft.levels.some(l => l.id === activeLevelId)) {
+      activeLevelId = draft.levels[0]?.id ?? activeLevelId;
+    }
+    selection = null;
     dirty = true;
   }
 
@@ -168,6 +181,10 @@
     undoStack = [...undoStack, structuredClone($state.snapshot(draft))];
     redoStack = redoStack.slice(0, -1);
     draft = next;
+    if (!draft.levels.some(l => l.id === activeLevelId)) {
+      activeLevelId = draft.levels[0]?.id ?? activeLevelId;
+    }
+    selection = null;
     dirty = true;
   }
 
@@ -189,6 +206,37 @@
     fitLevel();
   });
 
+  // Suggest smart defaults for + Story whenever building or floor ordinal changes
+  function suggestStoryDefaults(buildingId: string, preferredOrdinal?: number) {
+    const bld = buildingId ? draft.buildings.find(b => b.id === buildingId) : null;
+    const existingOrdinals = new Set(
+      draft.levels.filter(l => (l.building_id ?? '') === buildingId).map(l => l.ordinal),
+    );
+    let ord = preferredOrdinal;
+    if (ord === undefined) {
+      // Pick next unused floor starting from 0 (1st floor) upwards
+      ord = 0;
+      while (existingOrdinals.has(ord) && ord < 10) ord += 1;
+    }
+    newLevelOrdinal = ord;
+    const lbl = floorLabel(ord);
+    const titleLbl = lbl.replace(/^./, c => c.toUpperCase());
+    newLevelName = bld ? `${bld.name} — ${titleLbl}` : titleLbl;
+    newLevelElevation = roundM(ord * 2.7, 0.1);
+    const bSlug = bld ? slugifySegment(bld.name) : 'Outdoor';
+    newLevelPrefix = `${bSlug}_${floorSlugSuffix(ord)}`;
+  }
+
+  function openAddLevel() {
+    showAddBuilding = false;
+    showAddLevel = !showAddLevel;
+    if (showAddLevel) {
+      const bId = activeBuilding?.id ?? draft.buildings[0]?.id ?? '';
+      newLevelBuildingId = bId;
+      suggestStoryDefaults(bId);
+    }
+  }
+
   function clientToWorld(clientX: number, clientY: number): Point2D {
     if (!svgEl) return [0, 0];
     const rect = svgEl.getBoundingClientRect();
@@ -199,15 +247,19 @@
     const renderedH = view.h / scale;
     const padX = (rect.width - renderedW) / 2;
     const padY = (rect.height - renderedH) / 2;
-    const wx = view.x + (clientX - rect.left - padX) * scale;
-    const wy = view.y + (clientY - rect.top - padY) * scale;
-    return [wx, wy];
+    return [
+      view.x + (clientX - rect.left - padX) * scale,
+      view.y + (clientY - rect.top - padY) * scale,
+    ];
   }
 
-  function snappedWorld(raw: Point2D, anchor: Point2D | null = null): Point2D {
+  function snappedWorld(raw: Point2D, anchor: Point2D | null = null, excludeWallId?: string): Point2D {
+    const eps = excludeWallId
+      ? levelWalls.filter(w => w.id !== excludeWallId).flatMap(w => [w.a, w.b])
+      : wallEndpoints;
     return snapPoint(raw, {
       gridM,
-      endpoints: wallEndpoints,
+      endpoints: eps,
       endpointRadiusM: Math.max(0.2, gridM * 0.9),
       anchor,
       ortho,
@@ -263,7 +315,7 @@
         };
         draft.walls = [...draft.walls, wall];
         selection = { type: 'wall', id: wall.id };
-        wallStart = pt; // continue chain
+        wallStart = pt;
       }
       return;
     }
@@ -272,23 +324,7 @@
       if (hoveredOpeningPos) {
         const wall = draft.walls.find(w => w.id === hoveredOpeningPos!.wallId);
         if (wall) {
-          const len = distanceM(wall.a, wall.b);
-          const defaultWidth = tool === 'door' ? 0.9 : tool === 'window' ? 1.4 : 1.2;
-          const width = Math.min(defaultWidth, Math.max(0.4, len - 0.2));
-          const offset = roundM(Math.max(0.05, Math.min(len - width - 0.05, hoveredOpeningPos.offsetM - width / 2)), 0.05);
-          if (offset + width <= len + 1e-3) {
-            pushUndo();
-            const op: Opening = {
-              id: uid('op'),
-              kind: tool,
-              offset_m: offset,
-              width_m: roundM(width, 0.05),
-              swing: tool === 'door' ? 'in-left' : 'none',
-            };
-            wall.openings = [...wall.openings, op];
-            draft.walls = [...draft.walls];
-            selection = { type: 'wall', id: wall.id };
-          }
+          addOpeningToWall(wall, tool, hoveredOpeningPos.offsetM);
         }
       }
       return;
@@ -356,19 +392,38 @@
     }
 
     if (tool === 'select') {
-      // Background click starts pan or clears selection
+      // Only reached when clicking empty canvas background (all selectable elements stopPropagation)
       selection = null;
       dragState = { kind: 'pan', startClient: [event.clientX, event.clientY], startView: { x: view.x, y: view.y } };
       (event.currentTarget as Element).setPointerCapture(event.pointerId);
     }
   }
 
+  function addOpeningToWall(wall: Wall, kind: Opening['kind'], centerOffsetM?: number) {
+    const len = distanceM(wall.a, wall.b);
+    const defaultWidth = kind === 'door' ? 0.9 : kind === 'window' ? 1.4 : 1.2;
+    const width = roundM(Math.min(defaultWidth, Math.max(0.4, len - 0.15)), 0.05);
+    if (width <= 0.2 || len < 0.45) return;
+    const targetCenter = centerOffsetM ?? len / 2;
+    const offset = roundM(Math.max(0.05, Math.min(len - width - 0.05, targetCenter - width / 2)), 0.05);
+    if (offset + width > len + 1e-3) return;
+    pushUndo();
+    const op: Opening = {
+      id: uid('op'),
+      kind,
+      offset_m: offset,
+      width_m: width,
+      swing: kind === 'door' ? 'in-left' : 'none',
+    };
+    wall.openings = [...wall.openings, op];
+    draft.walls = [...draft.walls];
+    selection = { type: 'wall', id: wall.id };
+  }
+
   function createZone(polygon: Point2D[]) {
     const center = polygonCentroid(polygon);
-    // Auto-suggest smallest containing zone as parent if inside one
     const containing = levelZones
       .filter(z => {
-        // Quick point-in-polygon check via polygon area + raycast
         const [px, py] = center;
         let inside = false;
         for (let i = 0, j = z.polygon.length - 1; i < z.polygon.length; j = i++) {
@@ -424,18 +479,75 @@
         const fix = draft.fixtures.find(f => f.id === ds.id);
         if (fix) {
           const snapped = snappedWorld([raw[0] - ds.offsetX, raw[1] - ds.offsetY]);
-          fix.x_m = roundM(snapped[0], 0.05);
-          fix.y_m = roundM(snapped[1], 0.05);
-          draft.fixtures = [...draft.fixtures];
+          const nx = roundM(snapped[0], 0.05);
+          const ny = roundM(snapped[1], 0.05);
+          if (nx !== fix.x_m || ny !== fix.y_m) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            fix.x_m = nx;
+            fix.y_m = ny;
+            draft.fixtures = [...draft.fixtures];
+          }
         }
       } else if (ds.kind === 'wall_end') {
         const wall = draft.walls.find(w => w.id === ds.id);
         if (wall) {
           const other = ds.end === 'a' ? wall.b : wall.a;
-          const snapped = snappedWorld(raw, other);
-          if (distanceM(other, snapped) >= 0.1) {
+          const snapped = snappedWorld(raw, other, wall.id);
+          if (distanceM(other, snapped) >= 0.1 && (snapped[0] !== wall[ds.end][0] || snapped[1] !== wall[ds.end][1])) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
             wall[ds.end] = snapped;
+            const newLen = distanceM(wall.a, wall.b);
+            wall.openings = wall.openings.filter(op => op.offset_m + op.width_m <= newLen + 1e-3);
             draft.walls = [...draft.walls];
+          }
+        }
+      } else if (ds.kind === 'wall_body') {
+        const wall = draft.walls.find(w => w.id === ds.id);
+        if (wall) {
+          const step = gridM > 0 ? gridM : 0.05;
+          const dx = roundM(raw[0] - ds.startWorld[0], step);
+          const dy = roundM(raw[1] - ds.startWorld[1], step);
+          if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            wall.a = [roundM(ds.origA[0] + dx, 0.01), roundM(ds.origA[1] + dy, 0.01)];
+            wall.b = [roundM(ds.origB[0] + dx, 0.01), roundM(ds.origB[1] + dy, 0.01)];
+            draft.walls = [...draft.walls];
+          }
+        }
+      } else if (ds.kind === 'zone_vertex') {
+        const zone = draft.zones.find(z => z.id === ds.id);
+        if (zone && zone.polygon[ds.index]) {
+          const snapped = snappedWorld(raw);
+          const cur = zone.polygon[ds.index];
+          if (snapped[0] !== cur[0] || snapped[1] !== cur[1]) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            zone.polygon[ds.index] = snapped;
+            zone.polygon = [...zone.polygon];
+            draft.zones = [...draft.zones];
+          }
+        }
+      } else if (ds.kind === 'zone_body') {
+        const zone = draft.zones.find(z => z.id === ds.id);
+        if (zone) {
+          const step = gridM > 0 ? gridM : 0.05;
+          const dx = roundM(raw[0] - ds.startWorld[0], step);
+          const dy = roundM(raw[1] - ds.startWorld[1], step);
+          if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            zone.polygon = ds.origPoly.map(([x, y]) => [roundM(x + dx, 0.01), roundM(y + dy, 0.01)]);
+            draft.zones = [...draft.zones];
+          }
+        }
+      } else if (ds.kind === 'building_body') {
+        const bld = draft.buildings.find(b => b.id === ds.id);
+        if (bld) {
+          const step = gridM > 0 ? gridM : 0.1;
+          const nx = roundM(raw[0] - ds.offsetX, step);
+          const ny = roundM(raw[1] - ds.offsetY, step);
+          if (nx !== bld.origin_m[0] || ny !== bld.origin_m[1]) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            bld.origin_m = [nx, ny];
+            draft.buildings = [...draft.buildings];
           }
         }
       }
@@ -472,6 +584,10 @@
 
   function deleteSelected() {
     if (!selection) return;
+    if (selection.type === 'building') {
+      deleteBuilding(selection.id);
+      return;
+    }
     pushUndo();
     if (selection.type === 'wall') {
       draft.walls = draft.walls.filter(w => w.id !== selection!.id);
@@ -486,12 +602,117 @@
     selection = null;
   }
 
+  function deleteLevel(levelId: string) {
+    if (draft.levels.length <= 1) return;
+    pushUndo();
+    draft.levels = draft.levels.filter(l => l.id !== levelId);
+    draft.walls = draft.walls.filter(w => w.level_id !== levelId);
+    draft.zones = draft.zones.filter(z => z.level_id !== levelId);
+    draft.fixtures = draft.fixtures
+      .filter(f => f.level_id !== levelId)
+      .map(f => f.connects_level_id === levelId ? { ...f, connects_level_id: null } : f);
+    if (activeLevelId === levelId) {
+      activeLevelId = draft.levels[0]?.id ?? '';
+    }
+    selection = null;
+  }
+
+  function deleteBuilding(buildingId: string) {
+    const bLevelIds = new Set(draft.levels.filter(l => l.building_id === buildingId).map(l => l.id));
+    if (draft.levels.length - bLevelIds.size < 1) {
+      // Ensure at least an outdoor level remains
+      saveError = 'Keep at least one level in the plan (or use Delete plan to clear everything).';
+      return;
+    }
+    pushUndo();
+    draft.buildings = draft.buildings.filter(b => b.id !== buildingId);
+    draft.levels = draft.levels.filter(l => !bLevelIds.has(l.id));
+    draft.walls = draft.walls.filter(w => !bLevelIds.has(w.level_id));
+    draft.zones = draft.zones.filter(z => !bLevelIds.has(z.level_id));
+    draft.fixtures = draft.fixtures
+      .filter(f => !bLevelIds.has(f.level_id))
+      .map(f => (f.connects_level_id && bLevelIds.has(f.connects_level_id)) ? { ...f, connects_level_id: null } : f);
+    if (bLevelIds.has(activeLevelId)) {
+      activeLevelId = draft.levels[0]?.id ?? '';
+    }
+    selection = null;
+  }
+
+  function resizeBuildingFootprint(bld: Building, nextW: number, nextH: number) {
+    if (!Number.isFinite(nextW) || !Number.isFinite(nextH) || nextW < 1 || nextH < 1) return;
+    const oldBounds = buildingBounds(bld);
+    if (oldBounds.width <= 0 || oldBounds.height <= 0) return;
+    pushUndo();
+    bld.footprint = [
+      [oldBounds.minX, oldBounds.minY],
+      [roundM(oldBounds.minX + nextW, 0.05), oldBounds.minY],
+      [roundM(oldBounds.minX + nextW, 0.05), roundM(oldBounds.minY + nextH, 0.05)],
+      [oldBounds.minX, roundM(oldBounds.minY + nextH, 0.05)],
+    ];
+    draft.buildings = [...draft.buildings];
+  }
+
   function updateWallLength(wall: Wall, rawVal: string) {
     const num = Number(rawVal);
     if (!Number.isFinite(num) || num < 0.1) return;
     pushUndo();
     const resized = resizeWallToLength(wall, num);
     draft.walls = draft.walls.map(w => w.id === wall.id ? resized : w);
+  }
+
+  function zoneBounds(zone: Zone) {
+    const xs = zone.polygon.map(p => p[0]);
+    const ys = zone.polygon.map(p => p[1]);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    return { minX, minY, maxX, maxY, width: roundM(maxX - minX, 0.01), height: roundM(maxY - minY, 0.01) };
+  }
+
+  function isAxisAlignedRect(poly: Point2D[]): boolean {
+    if (poly.length !== 4) return false;
+    const xs = new Set(poly.map(p => roundM(p[0], 0.01)));
+    const ys = new Set(poly.map(p => roundM(p[1], 0.01)));
+    return xs.size === 2 && ys.size === 2;
+  }
+
+  function resizeRectZone(zone: Zone, nextW: number, nextH: number) {
+    if (!Number.isFinite(nextW) || !Number.isFinite(nextH) || nextW < 0.2 || nextH < 0.2) return;
+    const b = zoneBounds(zone);
+    pushUndo();
+    zone.polygon = [
+      [b.minX, b.minY],
+      [roundM(b.minX + nextW, 0.01), b.minY],
+      [roundM(b.minX + nextW, 0.01), roundM(b.minY + nextH, 0.01)],
+      [b.minX, roundM(b.minY + nextH, 0.01)],
+    ];
+    draft.zones = [...draft.zones];
+  }
+
+  function splitLongestZoneEdge(zone: Zone) {
+    if (zone.polygon.length < 3) return;
+    let bestIdx = 0;
+    let bestLen = -1;
+    for (let i = 0; i < zone.polygon.length; i++) {
+      const a = zone.polygon[i];
+      const b = zone.polygon[(i + 1) % zone.polygon.length];
+      const len = distanceM(a, b);
+      if (len > bestLen) {
+        bestLen = len;
+        bestIdx = i;
+      }
+    }
+    const a = zone.polygon[bestIdx];
+    const b = zone.polygon[(bestIdx + 1) % zone.polygon.length];
+    const mid: Point2D = [roundM((a[0] + b[0]) / 2, 0.05), roundM((a[1] + b[1]) / 2, 0.05)];
+    pushUndo();
+    zone.polygon = [
+      ...zone.polygon.slice(0, bestIdx + 1),
+      mid,
+      ...zone.polygon.slice(bestIdx + 1),
+    ];
+    draft.zones = [...draft.zones];
   }
 
   function addBuilding() {
@@ -511,13 +732,12 @@
     const lvl: Level = {
       id: lId,
       building_id: bId,
-      name: `${name} — Ground Floor`,
+      name: `${name} — 1st Floor`,
       ordinal: 0,
       elevation_m: 0,
       ceiling_height_m: 2.4,
-      path_prefix: [slugifySegment(`${name}_ground`)],
+      path_prefix: [slugifySegment(`${name}_1st`)],
     };
-    // Add exterior perimeter walls for immediate editing convenience
     const perimeter: Wall[] = [
       { id: uid('w'), level_id: lId, a: [0, 0], b: [w, 0], thickness_m: 0.24, kind: 'exterior', openings: [] },
       { id: uid('w'), level_id: lId, a: [w, 0], b: [w, h], thickness_m: 0.24, kind: 'exterior', openings: [] },
@@ -532,7 +752,7 @@
   }
 
   function addLevel() {
-    const name = newLevelName.trim() || 'Floor';
+    const name = newLevelName.trim() || floorLabel(Number(newLevelOrdinal) || 0);
     const bId = newLevelBuildingId || null;
     const prefix = newLevelPrefix
       .split('.')
@@ -550,7 +770,6 @@
       path_prefix: prefix.length ? prefix : [slugifySegment(name)],
     };
     draft.levels = [...draft.levels, lvl];
-    // Copy exterior footprint walls if linked to a building
     const bld = bId ? draft.buildings.find(b => b.id === bId) : null;
     if (bld && bld.footprint.length >= 3) {
       const fp = bld.footprint;
@@ -616,7 +835,8 @@
 
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'SELECT') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -625,7 +845,8 @@
         wallStart = null;
         rectStart = null;
         polyPoints = [];
-        tool = 'select';
+        if (tool !== 'select') tool = 'select';
+        else selection = null;
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selection) {
           e.preventDefault();
@@ -647,13 +868,14 @@
       <span class="tag status-warn">Edit mode</span>
       <select aria-label="Active level" bind:value={activeLevelId}>
         {#each draft.levels as lvl (lvl.id)}
+          {@const bName = lvl.building_id ? draft.buildings.find(b => b.id === lvl.building_id)?.name : null}
           <option value={lvl.id}>
-            {lvl.name} ({lvl.path_prefix.join('.') || 'root'})
+            {bName ? `${bName} · ` : ''}{lvl.name} ({lvl.building_id ? floorLabel(lvl.ordinal) : 'Outdoor'})
           </option>
         {/each}
       </select>
       <button type="button" class="light fp-btn-sm" onclick={() => { showAddBuilding = !showAddBuilding; showAddLevel = false; }}>+ Building</button>
-      <button type="button" class="light fp-btn-sm" onclick={() => { showAddLevel = !showAddLevel; showAddBuilding = false; }}>+ Story</button>
+      <button type="button" class="light fp-btn-sm" onclick={openAddLevel}>+ Story</button>
     </div>
 
     <div class="fp-editor-top-mid">
@@ -681,6 +903,9 @@
       {:else}
         <span class="tag status-ok">Valid plan</span>
       {/if}
+      {#if onDeletePlan}
+        <button type="button" class="danger fp-btn-sm" onclick={onDeletePlan} disabled={saving}>Delete plan</button>
+      {/if}
       <button type="button" class="light fp-btn-sm" onclick={onCancel} disabled={saving}>Exit editor</button>
       <button type="button" class="primary fp-btn-sm" onclick={handleSave} disabled={saving || validationErrors.length > 0}>
         {saving ? 'Saving…' : dirty ? 'Save floor plan*' : 'Save floor plan'}
@@ -705,19 +930,33 @@
 
   {#if showAddLevel}
     <div class="fp-quick-popover">
-      <strong>New story / level</strong>
-      <label>Building
-        <select bind:value={newLevelBuildingId}>
-          <option value="">Outdoor / Site</option>
-          {#each draft.buildings as b (b.id)}<option value={b.id}>{b.name}</option>{/each}
-        </select>
-      </label>
-      <label>Name <input type="text" bind:value={newLevelName} /></label>
-      <label>Story # <input type="number" step="1" bind:value={newLevelOrdinal} /></label>
-      <label>Elevation (m) <input type="number" step="0.2" bind:value={newLevelElevation} /></label>
-      <label>Path prefix <input type="text" class="mono" bind:value={newLevelPrefix} /></label>
-      <button type="button" class="primary fp-btn-sm" onclick={addLevel}>Create story</button>
-      <button type="button" class="light fp-btn-sm" onclick={() => showAddLevel = false}>Cancel</button>
+      <div class="fp-quick-popover-row">
+        <strong>New story / level</strong>
+        <label>Building
+          <select value={newLevelBuildingId} onchange={e => { newLevelBuildingId = e.currentTarget.value; suggestStoryDefaults(newLevelBuildingId); }}>
+            <option value="">Outdoor / Site</option>
+            {#each draft.buildings as b (b.id)}<option value={b.id}>{b.name}</option>{/each}
+          </select>
+        </label>
+        <label>Floor
+          <select value={String(newLevelOrdinal)} onchange={e => suggestStoryDefaults(newLevelBuildingId, Number(e.currentTarget.value))}>
+            {#each FLOOR_OPTIONS as opt (opt.ordinal)}
+              <option value={String(opt.ordinal)}>{opt.label}</option>
+            {/each}
+          </select>
+        </label>
+        <label>Name <input type="text" bind:value={newLevelName} /></label>
+        <label>Elevation (m) <input type="number" step="0.1" bind:value={newLevelElevation} /></label>
+        <label>Path prefix <input type="text" class="mono" bind:value={newLevelPrefix} /></label>
+        <button type="button" class="primary fp-btn-sm" onclick={addLevel} disabled={Boolean(duplicateStoryWarning)}>Create story</button>
+        <button type="button" class="light fp-btn-sm" onclick={() => showAddLevel = false}>Cancel</button>
+      </div>
+      <div class="fp-quick-popover-help">
+        <span class="muted">Norwegian floor numbering: <strong>1st floor</strong> = ground level, <strong>2nd floor</strong> = one floor up, <strong>Basement</strong> = below ground.</span>
+        {#if duplicateStoryWarning}
+          <span class="fp-validation-err">{duplicateStoryWarning}</span>
+        {/if}
+      </div>
     </div>
   {/if}
 
@@ -727,7 +966,7 @@
       <div class="fp-tool-group">
         <span class="fp-tool-heading">Tools</span>
         {#each [
-          ['select', 'Select / Pan'],
+          ['select', 'Select / Edit'],
           ['wall', 'Draw wall'],
           ['door', 'Add door'],
           ['window', 'Add window'],
@@ -746,6 +985,10 @@
           </button>
         {/each}
       </div>
+
+      {#if tool === 'select'}
+        <p class="muted fp-tool-tip">Click any wall, zone, fixture, or building to edit, drag handles, or press Delete.</p>
+      {/if}
 
       {#if tool === 'wall'}
         <div class="fp-tool-group">
@@ -866,26 +1109,6 @@
             stroke-width="0.08"
             stroke-dasharray="0.3 0.2"
           />
-          {#each draft.buildings as bld (bld.id)}
-            {@const c = polygonCentroid(bld.footprint)}
-            <g
-              transform={`translate(${bld.origin_m[0]}, ${bld.origin_m[1]}) rotate(${bld.rotation_deg})`}
-              class="fp-selectable"
-              role="button"
-              tabindex="0"
-              aria-label={`Select building ${bld.name}`}
-              onclick={e => { if (tool === 'select') { e.stopPropagation(); selection = { type: 'building', id: bld.id }; } }}
-              onkeydown={e => { if (e.key === 'Enter' && tool === 'select') selection = { type: 'building', id: bld.id }; }}
-            >
-              <polygon
-                points={polygonPointsAttr(bld.footprint)}
-                fill="#ffffff"
-                stroke={selection?.type === 'building' && selection.id === bld.id ? '#20635c' : '#536c75'}
-                stroke-width={selection?.type === 'building' && selection.id === bld.id ? '0.14' : '0.09'}
-              />
-              <text x={c[0]} y={c[1]} text-anchor="middle" dominant-baseline="middle" font-size="0.65" font-weight="700" fill="#274049">{bld.name}</text>
-            </g>
-          {/each}
         {/if}
 
         <!-- Zones (parents first, then nested/overlapping) -->
@@ -898,15 +1121,27 @@
             role="button"
             tabindex="0"
             aria-label={`Select zone ${zone.name}`}
-            onclick={e => { if (tool === 'select') { e.stopPropagation(); selection = { type: 'zone', id: zone.id }; } }}
+            onpointerdown={e => {
+              if (tool !== 'select' || e.button !== 0 || e.altKey) return;
+              e.stopPropagation();
+              selection = { type: 'zone', id: zone.id };
+              const pt = clientToWorld(e.clientX, e.clientY);
+              dragState = {
+                kind: 'zone_body',
+                id: zone.id,
+                startWorld: pt,
+                origPoly: zone.polygon.map(p => [...p]),
+                moved: false,
+              };
+            }}
             onkeydown={e => { if (e.key === 'Enter' && tool === 'select') selection = { type: 'zone', id: zone.id }; }}
           >
             <polygon
               points={polygonPointsAttr(zone.polygon)}
               fill={zone.color || st.fill}
-              fill-opacity={zone.parent_id ? 0.65 : 0.85}
+              fill-opacity={zone.kind === 'custom' ? 0.24 : zone.parent_id ? 0.58 : 0.86}
               stroke={isSel ? '#20635c' : st.stroke}
-              stroke-width={isSel ? 0.09 : 0.045}
+              stroke-width={isSel ? 0.1 : 0.045}
               stroke-dasharray={zone.parent_id || st.dash ? (st.dash ?? '0.14 0.1') : undefined}
             />
             <text x={c[0]} y={c[1]} text-anchor="middle" dominant-baseline="middle" font-size={zone.parent_id ? '0.26' : '0.35'} font-weight="600" fill={st.label} pointer-events="none">
@@ -917,6 +1152,44 @@
             </text>
           </g>
         {/each}
+
+        <!-- Buildings on Outdoor level (rendered above outdoor lawn so clicking selects them cleanly) -->
+        {#if !activeBuilding}
+          {#each draft.buildings as bld (bld.id)}
+            {@const c = polygonCentroid(bld.footprint)}
+            {@const isSel = selection?.type === 'building' && selection.id === bld.id}
+            <g
+              transform={`translate(${bld.origin_m[0]}, ${bld.origin_m[1]}) rotate(${bld.rotation_deg})`}
+              class="fp-selectable"
+              role="button"
+              tabindex="0"
+              aria-label={`Select building ${bld.name}`}
+              onpointerdown={e => {
+                if (tool !== 'select' || e.button !== 0 || e.altKey) return;
+                e.stopPropagation();
+                selection = { type: 'building', id: bld.id };
+                const pt = clientToWorld(e.clientX, e.clientY);
+                dragState = {
+                  kind: 'building_body',
+                  id: bld.id,
+                  offsetX: pt[0] - bld.origin_m[0],
+                  offsetY: pt[1] - bld.origin_m[1],
+                  moved: false,
+                };
+              }}
+              onkeydown={e => { if (e.key === 'Enter' && tool === 'select') selection = { type: 'building', id: bld.id }; }}
+            >
+              <polygon
+                points={polygonPointsAttr(bld.footprint)}
+                fill="#ffffff"
+                fill-opacity="0.92"
+                stroke={isSel ? '#20635c' : '#536c75'}
+                stroke-width={isSel ? '0.16' : '0.09'}
+              />
+              <text x={c[0]} y={c[1]} text-anchor="middle" dominant-baseline="middle" font-size="0.65" font-weight="700" fill="#274049" pointer-events="none">{bld.name}</text>
+            </g>
+          {/each}
+        {/if}
 
         <!-- Fixtures -->
         {#each levelFixtures as fix (fix.id)}
@@ -930,12 +1203,11 @@
             tabindex="0"
             aria-label={`Select fixture ${fix.label || fix.kind}`}
             onpointerdown={e => {
-              if (tool !== 'select' || e.button !== 0) return;
+              if (tool !== 'select' || e.button !== 0 || e.altKey) return;
               e.stopPropagation();
               selection = { type: 'fixture', id: fix.id };
               const pt = clientToWorld(e.clientX, e.clientY);
-              pushUndo();
-              dragState = { kind: 'fixture', id: fix.id, offsetX: pt[0] - fix.x_m, offsetY: pt[1] - fix.y_m };
+              dragState = { kind: 'fixture', id: fix.id, offsetX: pt[0] - fix.x_m, offsetY: pt[1] - fix.y_m, moved: false };
             }}
           >
             {#if fix.kind === 'tree'}
@@ -977,11 +1249,24 @@
             role="button"
             tabindex="0"
             aria-label={`Select wall ${wall.id}`}
-            onclick={e => { if (tool === 'select') { e.stopPropagation(); selection = { type: 'wall', id: wall.id }; } }}
+            onpointerdown={e => {
+              if (tool !== 'select' || e.button !== 0 || e.altKey) return;
+              e.stopPropagation();
+              selection = { type: 'wall', id: wall.id };
+              const pt = clientToWorld(e.clientX, e.clientY);
+              dragState = {
+                kind: 'wall_body',
+                id: wall.id,
+                startWorld: pt,
+                origA: [...wall.a],
+                origB: [...wall.b],
+                moved: false,
+              };
+            }}
             onkeydown={e => { if (e.key === 'Enter' && tool === 'select') selection = { type: 'wall', id: wall.id }; }}
           >
             <!-- Wide invisible hit target for easy selection -->
-            <line x1={wall.a[0]} y1={wall.a[1]} x2={wall.b[0]} y2={wall.b[1]} stroke="transparent" stroke-width={Math.max(0.42, wall.thickness_m + 0.2)} />
+            <line x1={wall.a[0]} y1={wall.a[1]} x2={wall.b[0]} y2={wall.b[1]} stroke="transparent" stroke-width={Math.max(0.46, wall.thickness_m + 0.24)} />
             {#each geom.segments as seg}
               <line
                 x1={seg.a[0]} y1={seg.a[1]} x2={seg.b[0]} y2={seg.b[1]}
@@ -1003,38 +1288,67 @@
                 <line x1={op.p1[0]} y1={op.p1[1]} x2={op.p2[0]} y2={op.p2[1]} stroke="#9cb0b6" stroke-width="0.05" stroke-dasharray="0.12 0.1" />
               {/if}
             {/each}
-            {#if len >= 0.7}
+            {#if len >= 0.6}
               {@const mx = (wall.a[0] + wall.b[0]) / 2}
               {@const my = (wall.a[1] + wall.b[1]) / 2}
               {@const ux = (wall.b[0] - wall.a[0]) / len}
               {@const uy = (wall.b[1] - wall.a[1]) / len}
-              <text x={mx - uy * 0.34} y={my + ux * 0.34} text-anchor="middle" dominant-baseline="middle" font-size="0.24" font-family="ui-monospace, monospace" fill={isSel ? '#20635c' : '#5e7680'} pointer-events="none">
+              <text
+                x={mx - uy * 0.36}
+                y={my + ux * 0.36}
+                text-anchor="middle"
+                dominant-baseline="middle"
+                font-size="0.24"
+                font-weight={isSel ? '700' : '500'}
+                font-family="ui-monospace, monospace"
+                fill={isSel ? '#184e49' : '#5e7680'}
+                paint-order="stroke"
+                stroke="#fafaf6"
+                stroke-width="0.09"
+                pointer-events="none"
+              >
                 {formatLengthM(len)}
               </text>
             {/if}
-            {#if isSel}
-              <!-- Draggable wall endpoints -->
-              <circle
-                cx={wall.a[0]} cy={wall.a[1]} r="0.16"
-                fill="#ffffff" stroke="#20635c" stroke-width="0.06"
-                class="fp-handle"
-                role="button"
-                tabindex="0"
-                aria-label="Drag wall start endpoint"
-                onpointerdown={e => { e.stopPropagation(); pushUndo(); dragState = { kind: 'wall_end', id: wall.id, end: 'a' }; }}
-              />
-              <circle
-                cx={wall.b[0]} cy={wall.b[1]} r="0.16"
-                fill="#ffffff" stroke="#20635c" stroke-width="0.06"
-                class="fp-handle"
-                role="button"
-                tabindex="0"
-                aria-label="Drag wall end endpoint"
-                onpointerdown={e => { e.stopPropagation(); pushUndo(); dragState = { kind: 'wall_end', id: wall.id, end: 'b' }; }}
-              />
-            {/if}
           </g>
         {/each}
+
+        <!-- Selected Wall Endpoint Handles (rendered on top of all walls) -->
+        {#if selectedWall && selectedWall.level_id === activeLevelId}
+          <circle
+            cx={selectedWall.a[0]} cy={selectedWall.a[1]} r="0.18"
+            fill="#ffffff" stroke="#20635c" stroke-width="0.07"
+            class="fp-handle"
+            role="button"
+            tabindex="0"
+            aria-label="Drag wall start endpoint"
+            onpointerdown={e => { e.stopPropagation(); dragState = { kind: 'wall_end', id: selectedWall.id, end: 'a', moved: false }; }}
+          />
+          <circle
+            cx={selectedWall.b[0]} cy={selectedWall.b[1]} r="0.18"
+            fill="#ffffff" stroke="#20635c" stroke-width="0.07"
+            class="fp-handle"
+            role="button"
+            tabindex="0"
+            aria-label="Drag wall end endpoint"
+            onpointerdown={e => { e.stopPropagation(); dragState = { kind: 'wall_end', id: selectedWall.id, end: 'b', moved: false }; }}
+          />
+        {/if}
+
+        <!-- Selected Zone Vertex Handles (rendered on top of everything) -->
+        {#if selectedZone && selectedZone.level_id === activeLevelId}
+          {#each selectedZone.polygon as pt, idx (idx)}
+            <circle
+              cx={pt[0]} cy={pt[1]} r="0.16"
+              fill="#ffffff" stroke="#20635c" stroke-width="0.065"
+              class="fp-handle"
+              role="button"
+              tabindex="0"
+              aria-label={`Drag zone corner ${idx + 1}`}
+              onpointerdown={e => { e.stopPropagation(); dragState = { kind: 'zone_vertex', id: selectedZone.id, index: idx, moved: false }; }}
+            />
+          {/each}
+        {/if}
 
         <!-- Live drawing previews -->
         {#if tool === 'wall' && wallStart && cursorM}
@@ -1111,7 +1425,7 @@
         {@const wLen = distanceM(selectedWall.a, selectedWall.b)}
         <div class="fp-insp-head">
           <h4>Wall</h4>
-          <button type="button" class="text-button danger-link" onclick={deleteSelected}>Delete</button>
+          <button type="button" class="danger fp-btn-xs" onclick={deleteSelected}>Delete wall</button>
         </div>
         <label>
           Exact length (m)
@@ -1123,6 +1437,32 @@
             onchange={e => updateWallLength(selectedWall, e.currentTarget.value)}
           />
         </label>
+        <div class="fp-grid-2">
+          <label>Start X (m)
+            <input type="number" step="0.05" value={roundM(selectedWall.a[0], 0.01)} onchange={e => {
+              const v = Number(e.currentTarget.value);
+              if (Number.isFinite(v)) { pushUndo(); selectedWall.a = [v, selectedWall.a[1]]; draft.walls = [...draft.walls]; }
+            }} />
+          </label>
+          <label>Start Y (m)
+            <input type="number" step="0.05" value={roundM(selectedWall.a[1], 0.01)} onchange={e => {
+              const v = Number(e.currentTarget.value);
+              if (Number.isFinite(v)) { pushUndo(); selectedWall.a = [selectedWall.a[0], v]; draft.walls = [...draft.walls]; }
+            }} />
+          </label>
+          <label>End X (m)
+            <input type="number" step="0.05" value={roundM(selectedWall.b[0], 0.01)} onchange={e => {
+              const v = Number(e.currentTarget.value);
+              if (Number.isFinite(v)) { pushUndo(); selectedWall.b = [v, selectedWall.b[1]]; draft.walls = [...draft.walls]; }
+            }} />
+          </label>
+          <label>End Y (m)
+            <input type="number" step="0.05" value={roundM(selectedWall.b[1], 0.01)} onchange={e => {
+              const v = Number(e.currentTarget.value);
+              if (Number.isFinite(v)) { pushUndo(); selectedWall.b = [selectedWall.b[0], v]; draft.walls = [...draft.walls]; }
+            }} />
+          </label>
+        </div>
         <div class="fp-grid-2">
           <label>
             Thickness (m)
@@ -1139,7 +1479,14 @@
           </label>
         </div>
 
-        <h5>Openings ({selectedWall.openings.length})</h5>
+        <div class="fp-insp-subhead">
+          <h5>Openings ({selectedWall.openings.length})</h5>
+          <div class="fp-inline-row">
+            <button type="button" class="light fp-btn-xs" onclick={() => addOpeningToWall(selectedWall, 'door')}>+ Door</button>
+            <button type="button" class="light fp-btn-xs" onclick={() => addOpeningToWall(selectedWall, 'window')}>+ Win</button>
+            <button type="button" class="light fp-btn-xs" onclick={() => addOpeningToWall(selectedWall, 'passage')}>+ Open</button>
+          </div>
+        </div>
         {#each selectedWall.openings as op, idx (op.id)}
           <div class="fp-opening-row">
             <div class="fp-opening-row-head">
@@ -1167,14 +1514,15 @@
             {/if}
           </div>
         {:else}
-          <p class="muted fp-hint">Use the Door, Window, or Passage tool and click this wall to add openings.</p>
+          <p class="muted fp-hint">Click + Door / + Win above, or pick an opening tool and click the wall.</p>
         {/each}
 
       {:else if selectedZone}
         {@const resolved = resolvedPaths.get(selectedZone.id)}
+        {@const zb = zoneBounds(selectedZone)}
         <div class="fp-insp-head">
           <h4>Zone</h4>
-          <button type="button" class="text-button danger-link" onclick={deleteSelected}>Delete</button>
+          <button type="button" class="danger fp-btn-xs" onclick={deleteSelected}>Delete zone</button>
         </div>
         <div class="fp-path-preview mono">{resolved?.dotted ?? selectedZone.slug}</div>
         <label>
@@ -1207,12 +1555,32 @@
             {#each ZONE_KINDS as zk}<option value={zk}>{zk}</option>{/each}
           </select>
         </label>
-        <p class="muted fp-hint">Area: <strong>{polygonAreaM2(selectedZone.polygon).toFixed(2)} m²</strong> · Vertices: {selectedZone.polygon.length}</p>
+        {#if isAxisAlignedRect(selectedZone.polygon)}
+          <div class="fp-grid-2">
+            <label>Width (m)
+              <input type="number" step="0.1" min="0.2" value={zb.width} onchange={e => resizeRectZone(selectedZone, Number(e.currentTarget.value), zb.height)} />
+            </label>
+            <label>Depth (m)
+              <input type="number" step="0.1" min="0.2" value={zb.height} onchange={e => resizeRectZone(selectedZone, zb.width, Number(e.currentTarget.value))} />
+            </label>
+          </div>
+        {/if}
+        <div class="fp-inline-row">
+          <button type="button" class="light fp-btn-xs" onclick={() => splitLongestZoneEdge(selectedZone)}>+ Add corner</button>
+          {#if selectedZone.polygon.length > 3}
+            <button type="button" class="light fp-btn-xs" onclick={() => {
+              pushUndo();
+              selectedZone.polygon = selectedZone.polygon.slice(0, -1);
+              draft.zones = [...draft.zones];
+            }}>Remove corner</button>
+          {/if}
+        </div>
+        <p class="muted fp-hint">Drag corners on canvas to reshape · Area: <strong>{polygonAreaM2(selectedZone.polygon).toFixed(2)} m²</strong></p>
 
       {:else if selectedFixture}
         <div class="fp-insp-head">
           <h4>Fixture</h4>
-          <button type="button" class="text-button danger-link" onclick={deleteSelected}>Delete</button>
+          <button type="button" class="danger fp-btn-xs" onclick={deleteSelected}>Delete fixture</button>
         </div>
         <label>Label
           <input type="text" bind:value={selectedFixture.label} oninput={() => { draft.fixtures = [...draft.fixtures]; dirty = true; }} />
@@ -1247,8 +1615,10 @@
         {/if}
 
       {:else if selectedBuilding}
+        {@const bb = buildingBounds(selectedBuilding)}
         <div class="fp-insp-head">
           <h4>Building · {selectedBuilding.name}</h4>
+          <button type="button" class="danger fp-btn-xs" onclick={() => deleteBuilding(selectedBuilding.id)}>Delete</button>
         </div>
         <label>Name
           <input type="text" bind:value={selectedBuilding.name} oninput={() => { draft.buildings = [...draft.buildings]; dirty = true; }} />
@@ -1260,27 +1630,46 @@
           <label>Site Y (m)
             <input type="number" step="0.5" bind:value={selectedBuilding.origin_m[1]} oninput={() => { draft.buildings = [...draft.buildings]; dirty = true; }} />
           </label>
+          <label>Footprint W (m)
+            <input type="number" step="0.5" min="1" value={roundM(bb.width, 0.05)} onchange={e => resizeBuildingFootprint(selectedBuilding, Number(e.currentTarget.value), bb.height)} />
+          </label>
+          <label>Footprint D (m)
+            <input type="number" step="0.5" min="1" value={roundM(bb.height, 0.05)} onchange={e => resizeBuildingFootprint(selectedBuilding, bb.width, Number(e.currentTarget.value))} />
+          </label>
         </div>
         <label>Rotation (°)
           <input type="number" step="5" bind:value={selectedBuilding.rotation_deg} oninput={() => { draft.buildings = [...draft.buildings]; dirty = true; }} />
         </label>
+        <p class="muted fp-hint">Deleting a building also removes all stories, walls, zones, and fixtures inside it.</p>
 
       {:else}
         <div class="fp-insp-head">
-          <h4>Level &amp; site</h4>
+          <h4>Active level</h4>
+          {#if activeLevel && draft.levels.length > 1}
+            <button type="button" class="danger fp-btn-xs" onclick={() => deleteLevel(activeLevel.id)}>Delete story</button>
+          {/if}
         </div>
         {#if activeLevel}
           <label>Level name
             <input type="text" bind:value={activeLevel.name} oninput={() => { draft.levels = [...draft.levels]; dirty = true; }} />
           </label>
-          <div class="fp-grid-2">
-            <label>Story #
-              <input type="number" step="1" bind:value={activeLevel.ordinal} oninput={() => { draft.levels = [...draft.levels]; dirty = true; }} />
+          {#if activeLevel.building_id}
+            <label>Floor
+              <select value={String(activeLevel.ordinal)} onchange={e => {
+                pushUndo();
+                activeLevel.ordinal = Number(e.currentTarget.value);
+                draft.levels = [...draft.levels];
+              }}>
+                {#each FLOOR_OPTIONS as opt (opt.ordinal)}
+                  <option value={String(opt.ordinal)}>{opt.label}</option>
+                {/each}
+              </select>
             </label>
-            <label>Elevation (m)
-              <input type="number" step="0.2" bind:value={activeLevel.elevation_m} oninput={() => { draft.levels = [...draft.levels]; dirty = true; }} />
-            </label>
-          </div>
+            <p class="muted fp-hint">1st floor = ground level, 2nd floor = one above.</p>
+          {/if}
+          <label>Elevation (m)
+            <input type="number" step="0.1" bind:value={activeLevel.elevation_m} oninput={() => { draft.levels = [...draft.levels]; dirty = true; }} />
+          </label>
           <label>Path prefix (dot-separated)
             <input
               type="text"
@@ -1294,6 +1683,20 @@
             />
           </label>
         {/if}
+
+        <h5>Buildings ({draft.buildings.length})</h5>
+        <div class="fp-struct-list">
+          {#each draft.buildings as bld (bld.id)}
+            <div class="fp-struct-row">
+              <button type="button" class="text-button" onclick={() => { selection = { type: 'building', id: bld.id }; }}>
+                {bld.name}
+              </button>
+              <button type="button" class="text-button danger-link" onclick={() => deleteBuilding(bld.id)}>Delete</button>
+            </div>
+          {:else}
+            <p class="muted fp-hint">No buildings yet — click + Building above.</p>
+          {/each}
+        </div>
 
         <h5>Property lot</h5>
         <label>Plan name

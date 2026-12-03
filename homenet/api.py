@@ -367,6 +367,13 @@ def put_floorplan(payload: floorplan.SitePlan, user: Identity = Depends(admin)) 
         raise HTTPException(422, str(exc)) from exc
 
 
+@app.delete("/api/v1/floorplan")
+def delete_floorplan_view(user: Identity = Depends(admin)) -> floorplan.FloorPlanSnapshot:
+    with store.connect(write=True) as db:
+        floorplan.delete_floorplan(db, user.username)
+    return floorplan.FloorPlanSnapshot(plan=None, placements=[], updated_at=None, updated_by=None)
+
+
 @app.put("/api/v1/placements/{record_id:path}")
 def put_placement(record_id: str, payload: floorplan.DevicePlacementInput,
                   user: Identity = Depends(admin)) -> floorplan.DevicePlacement:
