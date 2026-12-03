@@ -537,6 +537,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 .fp-editor-canvas-wrap { position: relative; background: #fafaf6; overflow: hidden; }
 .fp-selectable { cursor: pointer; }
 .fp-handle { cursor: move; }
+.fp-mid-handle { cursor: copy; }
+.fp-mid-handle:hover circle { fill: #20635c; }
+.fp-mid-handle:hover line { stroke: #ffffff; }
 
 .fp-inspector {
   border-left: 1px solid var(--border); background: #fff; padding: 12px; overflow: auto;

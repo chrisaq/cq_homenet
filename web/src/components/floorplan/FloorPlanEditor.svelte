@@ -7,8 +7,8 @@
     FLOOR_OPTIONS, floorLabel, floorSlugSuffix, resolveZonePaths, slugifySegment, validateSitePlan,
   } from '../../siteplan/schema.ts';
   import {
-    buildingBounds, distanceM, formatLengthM, polygonAreaM2, polygonCentroid,
-    projectPointOnWall, resizeWallToLength, roundM, snapPoint,
+    buildingBounds, distanceM, formatLengthM, localToSite, polygonAreaM2, polygonCentroid,
+    projectPointOnWall, resizeWallToLength, roundM, siteToLocal, snapPoint,
   } from '../../siteplan/geometry.ts';
   import {
     decomposeWall, polygonPointsAttr, wallColor, ZONE_STYLES,
@@ -83,6 +83,7 @@
     | { kind: 'zone_vertex'; id: string; index: number; moved: boolean }
     | { kind: 'zone_body'; id: string; startWorld: Point2D; origPoly: Point2D[]; moved: boolean }
     | { kind: 'building_body'; id: string; offsetX: number; offsetY: number; moved: boolean }
+    | { kind: 'building_vertex'; id: string; index: number; inLocalFrame: boolean; moved: boolean }
     | null
   >(null);
 
@@ -550,6 +551,19 @@
             draft.buildings = [...draft.buildings];
           }
         }
+      } else if (ds.kind === 'building_vertex') {
+        const bld = draft.buildings.find(b => b.id === ds.id);
+        if (bld && bld.footprint[ds.index]) {
+          const localRaw = ds.inLocalFrame ? raw : siteToLocal(raw, bld);
+          const snapped = snappedWorld(localRaw);
+          const cur = bld.footprint[ds.index];
+          if (snapped[0] !== cur[0] || snapped[1] !== cur[1]) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            bld.footprint[ds.index] = snapped;
+            bld.footprint = [...bld.footprint];
+            draft.buildings = [...draft.buildings];
+          }
+        }
       }
       return;
     }
@@ -650,6 +664,79 @@
       [oldBounds.minX, roundM(oldBounds.minY + nextH, 0.05)],
     ];
     draft.buildings = [...draft.buildings];
+  }
+
+  function insertBuildingCorner(bld: Building, afterIndex: number, startDragInLocal?: boolean) {
+    const a = bld.footprint[afterIndex];
+    const b = bld.footprint[(afterIndex + 1) % bld.footprint.length];
+    const mid: Point2D = [roundM((a[0] + b[0]) / 2, 0.05), roundM((a[1] + b[1]) / 2, 0.05)];
+    pushUndo();
+    bld.footprint = [
+      ...bld.footprint.slice(0, afterIndex + 1),
+      mid,
+      ...bld.footprint.slice(afterIndex + 1),
+    ];
+    draft.buildings = [...draft.buildings];
+    if (startDragInLocal !== undefined) {
+      dragState = { kind: 'building_vertex', id: bld.id, index: afterIndex + 1, inLocalFrame: startDragInLocal, moved: true };
+    }
+  }
+
+  function removeBuildingCorner(bld: Building, index: number) {
+    if (bld.footprint.length <= 3) return;
+    pushUndo();
+    bld.footprint = bld.footprint.filter((_, i) => i !== index);
+    draft.buildings = [...draft.buildings];
+  }
+
+  function insertZoneCorner(zone: Zone, afterIndex: number) {
+    const a = zone.polygon[afterIndex];
+    const b = zone.polygon[(afterIndex + 1) % zone.polygon.length];
+    const mid: Point2D = [roundM((a[0] + b[0]) / 2, 0.05), roundM((a[1] + b[1]) / 2, 0.05)];
+    pushUndo();
+    zone.polygon = [
+      ...zone.polygon.slice(0, afterIndex + 1),
+      mid,
+      ...zone.polygon.slice(afterIndex + 1),
+    ];
+    draft.zones = [...draft.zones];
+    dragState = { kind: 'zone_vertex', id: zone.id, index: afterIndex + 1, moved: true };
+  }
+
+  function removeZoneCorner(zone: Zone, index: number) {
+    if (zone.polygon.length <= 3) return;
+    pushUndo();
+    zone.polygon = zone.polygon.filter((_, i) => i !== index);
+    draft.zones = [...draft.zones];
+  }
+
+  function syncExteriorWallsToFootprint(bld: Building, onlyActiveLevel: boolean) {
+    const targetLevels = onlyActiveLevel && activeLevel?.building_id === bld.id
+      ? [activeLevel]
+      : draft.levels.filter(l => l.building_id === bld.id);
+    if (!targetLevels.length || bld.footprint.length < 3) return;
+    const targetIds = new Set(targetLevels.map(l => l.id));
+    pushUndo();
+    const kept = draft.walls.filter(w => !(targetIds.has(w.level_id) && w.kind === 'exterior'));
+    const created: Wall[] = [];
+    const fp = bld.footprint;
+    for (const lvl of targetLevels) {
+      for (let i = 0; i < fp.length; i++) {
+        const a: Point2D = [fp[i][0], fp[i][1]];
+        const b: Point2D = [fp[(i + 1) % fp.length][0], fp[(i + 1) % fp.length][1]];
+        if (distanceM(a, b) < 0.05) continue;
+        created.push({
+          id: uid('w'),
+          level_id: lvl.id,
+          a,
+          b,
+          thickness_m: 0.24,
+          kind: 'exterior',
+          openings: [],
+        });
+      }
+    }
+    draft.walls = [...kept, ...created];
   }
 
   function updateWallLength(wall: Wall, rawVal: string) {
@@ -1335,9 +1422,25 @@
           />
         {/if}
 
-        <!-- Selected Zone Vertex Handles (rendered on top of everything) -->
+        <!-- Selected Zone Vertex & Edge-Midpoint Handles (rendered on top of everything) -->
         {#if selectedZone && selectedZone.level_id === activeLevelId}
           {#each selectedZone.polygon as pt, idx (idx)}
+            {@const nextPt = selectedZone.polygon[(idx + 1) % selectedZone.polygon.length]}
+            {@const midX = (pt[0] + nextPt[0]) / 2}
+            {@const midY = (pt[1] + nextPt[1]) / 2}
+            <!-- Clickable midpoint (+) to add a new corner on this edge -->
+            <g
+              class="fp-mid-handle"
+              role="button"
+              tabindex="0"
+              aria-label={`Insert zone corner on edge ${idx + 1}`}
+              onpointerdown={e => { e.stopPropagation(); if (e.button === 0) insertZoneCorner(selectedZone, idx); }}
+            >
+              <circle cx={midX} cy={midY} r="0.13" fill="#e6f5f2" stroke="#20635c" stroke-width="0.04" />
+              <line x1={midX - 0.06} y1={midY} x2={midX + 0.06} y2={midY} stroke="#20635c" stroke-width="0.035" />
+              <line x1={midX} y1={midY - 0.06} x2={midX} y2={midY + 0.06} stroke="#20635c" stroke-width="0.035" />
+            </g>
+            <!-- Draggable corner handle (right-click to remove) -->
             <circle
               cx={pt[0]} cy={pt[1]} r="0.16"
               fill="#ffffff" stroke="#20635c" stroke-width="0.065"
@@ -1345,7 +1448,48 @@
               role="button"
               tabindex="0"
               aria-label={`Drag zone corner ${idx + 1}`}
-              onpointerdown={e => { e.stopPropagation(); dragState = { kind: 'zone_vertex', id: selectedZone.id, index: idx, moved: false }; }}
+              onpointerdown={e => { e.stopPropagation(); if (e.button === 0) dragState = { kind: 'zone_vertex', id: selectedZone.id, index: idx, moved: false }; }}
+              oncontextmenu={e => { e.preventDefault(); e.stopPropagation(); removeZoneCorner(selectedZone, idx); }}
+            />
+          {/each}
+        {/if}
+
+        <!-- Selected Building Footprint Vertex & Edge-Midpoint Handles (works on Outdoor AND building levels!) -->
+        {#if selectedBuilding && (!activeBuilding || activeBuilding.id === selectedBuilding.id)}
+          {@const inLocal = Boolean(activeBuilding && activeBuilding.id === selectedBuilding.id)}
+          {@const worldPts = inLocal ? selectedBuilding.footprint : selectedBuilding.footprint.map(p => localToSite(p, selectedBuilding))}
+          <polygon
+            points={polygonPointsAttr(worldPts)}
+            fill="none"
+            stroke="#20635c"
+            stroke-width="0.1"
+            stroke-dasharray="0.22 0.12"
+            pointer-events="none"
+          />
+          {#each worldPts as pt, idx (idx)}
+            {@const nextPt = worldPts[(idx + 1) % worldPts.length]}
+            {@const midX = (pt[0] + nextPt[0]) / 2}
+            {@const midY = (pt[1] + nextPt[1]) / 2}
+            <g
+              class="fp-mid-handle"
+              role="button"
+              tabindex="0"
+              aria-label={`Insert building corner on edge ${idx + 1}`}
+              onpointerdown={e => { e.stopPropagation(); if (e.button === 0) insertBuildingCorner(selectedBuilding, idx, inLocal); }}
+            >
+              <circle cx={midX} cy={midY} r={inLocal ? 0.14 : 0.22} fill="#e6f5f2" stroke="#20635c" stroke-width={inLocal ? 0.045 : 0.06} />
+              <line x1={midX - (inLocal ? 0.065 : 0.1)} y1={midY} x2={midX + (inLocal ? 0.065 : 0.1)} y2={midY} stroke="#20635c" stroke-width={inLocal ? 0.038 : 0.055} />
+              <line x1={midX} y1={midY - (inLocal ? 0.065 : 0.1)} x2={midX} y2={midY + (inLocal ? 0.065 : 0.1)} stroke="#20635c" stroke-width={inLocal ? 0.038 : 0.055} />
+            </g>
+            <circle
+              cx={pt[0]} cy={pt[1]} r={inLocal ? 0.18 : 0.26}
+              fill="#ffffff" stroke="#20635c" stroke-width={inLocal ? 0.07 : 0.09}
+              class="fp-handle"
+              role="button"
+              tabindex="0"
+              aria-label={`Drag building corner ${idx + 1}`}
+              onpointerdown={e => { e.stopPropagation(); if (e.button === 0) dragState = { kind: 'building_vertex', id: selectedBuilding.id, index: idx, inLocalFrame: inLocal, moved: false }; }}
+              oncontextmenu={e => { e.preventDefault(); e.stopPropagation(); removeBuildingCorner(selectedBuilding, idx); }}
             />
           {/each}
         {/if}
@@ -1630,17 +1774,40 @@
           <label>Site Y (m)
             <input type="number" step="0.5" bind:value={selectedBuilding.origin_m[1]} oninput={() => { draft.buildings = [...draft.buildings]; dirty = true; }} />
           </label>
-          <label>Footprint W (m)
-            <input type="number" step="0.5" min="1" value={roundM(bb.width, 0.05)} onchange={e => resizeBuildingFootprint(selectedBuilding, Number(e.currentTarget.value), bb.height)} />
-          </label>
-          <label>Footprint D (m)
-            <input type="number" step="0.5" min="1" value={roundM(bb.height, 0.05)} onchange={e => resizeBuildingFootprint(selectedBuilding, bb.width, Number(e.currentTarget.value))} />
-          </label>
+          {#if isAxisAlignedRect(selectedBuilding.footprint)}
+            <label>Footprint W (m)
+              <input type="number" step="0.5" min="1" value={roundM(bb.width, 0.05)} onchange={e => resizeBuildingFootprint(selectedBuilding, Number(e.currentTarget.value), bb.height)} />
+            </label>
+            <label>Footprint D (m)
+              <input type="number" step="0.5" min="1" value={roundM(bb.height, 0.05)} onchange={e => resizeBuildingFootprint(selectedBuilding, bb.width, Number(e.currentTarget.value))} />
+            </label>
+          {/if}
         </div>
         <label>Rotation (°)
           <input type="number" step="5" bind:value={selectedBuilding.rotation_deg} oninput={() => { draft.buildings = [...draft.buildings]; dirty = true; }} />
         </label>
-        <p class="muted fp-hint">Deleting a building also removes all stories, walls, zones, and fixtures inside it.</p>
+
+        <h5>Footprint shape ({selectedBuilding.footprint.length} corners · {polygonAreaM2(selectedBuilding.footprint).toFixed(1)} m²)</h5>
+        <p class="muted fp-hint">
+          Click any <strong>+</strong> dot on an edge to add a corner (for a vindfang or side wing), drag white circles to shape, right-click a corner to remove.
+        </p>
+        <div class="fp-inline-row">
+          <button type="button" class="light fp-btn-xs" onclick={() => insertBuildingCorner(selectedBuilding, 0)}>+ Add corner</button>
+          {#if selectedBuilding.footprint.length > 3}
+            <button type="button" class="light fp-btn-xs" onclick={() => removeBuildingCorner(selectedBuilding, selectedBuilding.footprint.length - 1)}>Remove corner</button>
+          {/if}
+        </div>
+        <div class="fp-tool-group">
+          {#if activeLevel?.building_id === selectedBuilding.id}
+            <button type="button" class="light fp-btn-sm" onclick={() => syncExteriorWallsToFootprint(selectedBuilding, true)}>
+              Sync exterior walls on this floor
+            </button>
+          {/if}
+          <button type="button" class="light fp-btn-sm" onclick={() => syncExteriorWallsToFootprint(selectedBuilding, false)}>
+            Sync exterior walls on all floors
+          </button>
+        </div>
+        <p class="muted fp-hint">Syncing replaces only exterior walls to match the footprint while keeping interior walls and zones.</p>
 
       {:else}
         <div class="fp-insp-head">
@@ -1650,6 +1817,11 @@
           {/if}
         </div>
         {#if activeLevel}
+          {#if activeBuilding}
+            <button type="button" class="light fp-btn-sm" onclick={() => { selection = { type: 'building', id: activeBuilding.id }; }}>
+              Edit {activeBuilding.name} footprint ({activeBuilding.footprint.length} corners)
+            </button>
+          {/if}
           <label>Level name
             <input type="text" bind:value={activeLevel.name} oninput={() => { draft.levels = [...draft.levels]; dirty = true; }} />
           </label>

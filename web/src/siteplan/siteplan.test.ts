@@ -84,6 +84,20 @@ describe('siteplan geometry, overlapping zones & stack clustering', () => {
     assert.ok(Math.abs(back[0] - 2) < 1e-6 && Math.abs(back[1] - 0) < 1e-6);
   });
 
+  it('supports non-rectangular house footprints (main rect + vindfang + side back wing)', () => {
+    // 10m x 7m main house + 2m x 2m vindfang on south entrance + 4m x 3m wing on north-east back
+    const customHouse: [number, number][] = [
+      [0, 0], [6, 0], [6, -3], [10, -3], [10, 7],
+      [6, 7], [6, 9], [4, 9], [4, 7], [0, 7],
+    ];
+    // Expected area: 10*7 (70) + 4*3 (12) + 2*2 (4) = 86 m²
+    assert.equal(polygonAreaM2(customHouse), 86);
+    assert.equal(pointInPolygon([5, 8], customHouse), true);   // inside vindfang
+    assert.equal(pointInPolygon([8, -1.5], customHouse), true); // inside back wing
+    assert.equal(pointInPolygon([2, -1.5], customHouse), false); // outside in concave cutout beside back wing
+    assert.equal(pointInPolygon([1.5, 8], customHouse), false);  // outside beside vindfang
+  });
+
   it('resizes a wall to an exact meter length', () => {
     const plan = createSampleSitePlan();
     const wall = plan.walls[0];

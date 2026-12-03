@@ -13,7 +13,7 @@
   } from '../../siteplan/schema.ts';
   import {
     buildingBounds, clusterPlacedItems, distanceM, formatLengthM,
-    localToSite, polygonAreaM2, polygonCentroid, resolveOverlappingZones,
+    localToSite, pointInPolygon, polygonAreaM2, polygonCentroid, resolveOverlappingZones,
     siteToLocal, type PlacementCluster,
   } from '../../siteplan/geometry.ts';
   import {
@@ -276,15 +276,11 @@
     if (scope !== 'overview' && currentLevel) {
       return { levelId: currentLevel.id, xM: worldPt[0], yM: worldPt[1] };
     }
-    // In Property Overview: check if click lands inside a building footprint
+    // In Property Overview: check if click lands inside an active building's polygon footprint
     for (const bld of plan.buildings) {
       const local = siteToLocal(worldPt, bld);
-      const b = buildingBounds(bld);
-      if (local[0] >= b.minX && local[0] <= b.maxX && local[1] >= b.minY && local[1] <= b.maxY) {
-        const bLevels = plan.levels.filter(l => l.building_id === bld.id);
-        const match = bLevels.find(l => l.ordinal === activeOrdinal)
-          ?? bLevels.find(l => l.ordinal === 0)
-          ?? bLevels[0];
+      if (pointInPolygon(local, bld.footprint)) {
+        const match = buildingActiveLevel(bld);
         if (match) return { levelId: match.id, xM: local[0], yM: local[1] };
       }
     }
@@ -1084,6 +1080,10 @@
               <rect width="5" height="5" fill="url(#fp-view-grid-sm)" />
               <path d="M 5 0 L 0 0 0 5" fill="none" stroke="#d9e3e5" stroke-width="0.036" />
             </pattern>
+            <pattern id="fp-roof-hatch" width="0.7" height="0.7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+              <rect width="0.7" height="0.7" fill="#e9eff0" />
+              <line x1="0" y1="0" x2="0" y2="0.7" stroke="#cfdadd" stroke-width="0.09" />
+            </pattern>
             <filter id="fp-building-shadow" x="-10%" y="-10%" width="125%" height="125%">
               <feDropShadow dx="0.22" dy="0.28" stdDeviation="0.26" flood-color="#19333d" flood-opacity="0.16" />
             </filter>
@@ -1134,7 +1134,8 @@
                   />
                   {@render renderLevelGeometry(bLvl, false, showDimensions, bCenter)}
                 {:else}
-                  <!-- Architectural roof silhouette for buildings without this story level -->
+                  <!-- Architectural roof silhouette clipped to exact polygon footprint -->
+                  {@const roofCenter = polygonCentroid(bld.footprint)}
                   <g
                     class="fp-roof-silhouette"
                     role="button"
@@ -1145,60 +1146,36 @@
                   >
                     <polygon
                       points={polygonPointsAttr(bld.footprint)}
-                      fill="#e8eeef"
-                      fill-opacity="0.72"
+                      fill="url(#fp-roof-hatch)"
+                      fill-opacity="0.82"
                       stroke="#92a6ae"
                       stroke-width="0.08"
                       stroke-dasharray="0.28 0.16"
                     />
-                    <line
-                      x1={bounds.minX} y1={bCenter[1]}
-                      x2={bounds.maxX} y2={bCenter[1]}
-                      stroke="#b2c2c8"
-                      stroke-width="0.05"
-                    />
-                    <line
-                      x1={bounds.minX} y1={bounds.minY}
-                      x2={bounds.minX + Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
-                      stroke="#c4d1d6"
-                      stroke-width="0.04"
-                    />
-                    <line
-                      x1={bounds.minX} y1={bounds.maxY}
-                      x2={bounds.minX + Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
-                      stroke="#c4d1d6"
-                      stroke-width="0.04"
-                    />
-                    <line
-                      x1={bounds.maxX} y1={bounds.minY}
-                      x2={bounds.maxX - Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
-                      stroke="#c4d1d6"
-                      stroke-width="0.04"
-                    />
-                    <line
-                      x1={bounds.maxX} y1={bounds.maxY}
-                      x2={bounds.maxX - Math.min(bounds.width * 0.2, bounds.height * 0.5)} y2={bCenter[1]}
-                      stroke="#c4d1d6"
-                      stroke-width="0.04"
-                    />
                     <text
-                      x={bCenter[0]}
-                      y={bCenter[1] - 0.22}
+                      x={roofCenter[0]}
+                      y={roofCenter[1] - 0.22}
                       text-anchor="middle"
                       dominant-baseline="middle"
                       font-size="0.42"
                       font-weight="650"
-                      fill="#516872"
+                      fill="#455d66"
+                      paint-order="stroke"
+                      stroke="#eef3f4"
+                      stroke-width="0.16"
                     >
                       {bld.name}
                     </text>
                     <text
-                      x={bCenter[0]}
-                      y={bCenter[1] + 0.34}
+                      x={roofCenter[0]}
+                      y={roofCenter[1] + 0.34}
                       text-anchor="middle"
                       dominant-baseline="middle"
                       font-size="0.28"
-                      fill="#6c818a"
+                      fill="#5f7680"
+                      paint-order="stroke"
+                      stroke="#eef3f4"
+                      stroke-width="0.14"
                     >
                       No {storyLabel(activeOrdinal)} ({buildingMissingFloorSummary(bld)})
                     </text>
