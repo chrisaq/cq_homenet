@@ -2,7 +2,9 @@
   import { onMount, tick } from 'svelte';
   import Graph from './Graph.svelte';
   import Imports from './Imports.svelte';
+  import FloorPlanView from './components/floorplan/FloorPlanView.svelte';
   import InventoryTable from './components/InventoryTable.svelte';
+  import type { FloorPlanSnapshot } from './siteplan/schema.ts';
   import PatchPanelView from './components/PatchPanelView.svelte';
   import RecordDrawer from './components/RecordDrawer.svelte';
   import RecordEditor from './components/RecordEditor.svelte';
@@ -21,6 +23,7 @@
 
   const sections = [
     { id: 'physical', label: 'Physical topology', icon: 'network', kinds: ['device', 'panel', 'port', 'cable', 'jack', 'location', 'neighbor'] },
+    { id: 'floorplan', label: 'Floor plan', icon: 'floorplan', kinds: [] as string[] },
     { id: 'logical', label: 'Logical topology', icon: 'layers', kinds: ['vlan', 'network', 'interface', 'ssid', 'egress'] },
     { id: 'inventory', label: 'Hosts & addresses', icon: 'hosts', kinds: ['host', 'device', 'pool', 'reservation', 'lease', 'dns'] },
     { id: 'unknown', label: 'Unidentified hosts', icon: 'unknown', kinds: [] as string[] },
@@ -34,6 +37,7 @@
 
   const glyphs: Record<string, string> = {
     network: 'M12 3v5m-7 5V8h14v5M3 13h4v5H3zm7 0h4v5h-4zm7 0h4v5h-4z',
+    floorplan: 'M3 4h18v16H3V4Zm0 8h9m0-8v16m0-6h9',
     layers: 'm12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5',
     hosts: 'M4 5h16v11H4zM9 20h6m-3-4v4',
     unknown: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-1 .4-1 1-1 2m0 3h.01',
@@ -42,8 +46,10 @@
     imports: 'M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2',
   };
 
-  let viewer: Viewer | null = $state(null);
-  let snapshot: Snapshot | null = $state(null);
+  let viewer = $state<Viewer | null>(null);
+  let snapshot = $state<Snapshot | null>(null);
+  let floorplan = $state<FloorPlanSnapshot | null>(null);
+  let floorplanFocusId = $state<string | null>(null);
   let checking = $state(true);
   let section = $state(sections[0]);
   let physicalTab = $state<PhysicalTab>('backbone');
@@ -137,8 +143,14 @@
   }
 
   async function reload() {
-    try { snapshot = await api<Snapshot>('/overview'); }
-    catch (exception) {
+    try {
+      const [overviewData, floorplanData] = await Promise.all([
+        api<Snapshot>('/overview'),
+        api<FloorPlanSnapshot>('/floorplan').catch(() => null),
+      ]);
+      snapshot = overviewData;
+      floorplan = floorplanData;
+    } catch (exception) {
       if (exception instanceof ApiError && exception.status === 401) viewer = null;
       throw exception;
     }
@@ -241,6 +253,12 @@
     navigate(targetSection, true);
   }
 
+  function showOnFloorPlan(id: string) {
+    const targetSection = sections.find(s => s.id === 'floorplan') ?? sections[0];
+    floorplanFocusId = id;
+    navigate(targetSection, false);
+  }
+
   onMount(() => {
     const onHashChange = () => readHash();
     const onKeyDown = (event: KeyboardEvent) => {
@@ -322,7 +340,7 @@
         </span>
         <div>
           {#if issues.length}
-            <button type="button" class="health status-warn" onclick={() => navigate(sections[5])}>
+            <button type="button" class="health status-warn" onclick={() => navigate(sections.find(s => s.id === 'sources') ?? sections[0])}>
               {issues.length} source {issues.length === 1 ? 'issue' : 'issues'}
             </button>
           {/if}
@@ -336,6 +354,7 @@
             <h1>{section.label}</h1>
             <p>
               {#if section.id === 'physical'}Device backbone, per-switch port faceplates, and patch-panel cabling.
+              {:else if section.id === 'floorplan'}Metric architectural floor plan across outdoor garden, buildings, multi-story levels, and co-located devices.
               {:else if section.id === 'logical'}VLAN segments, subnets, host assignments, and switch trunk coverage.
               {:else if section.id === 'unknown'}Review clients seen on the network and assign an identity.
               {:else if section.id === 'firewall'}Inspect ordered rules, alias definitions, and collection coverage.
@@ -502,7 +521,20 @@
           {/if}
         {/if}
 
-        {#if section.id === 'imports'}
+        {#if section.id === 'floorplan'}
+          <FloorPlanView
+            {floorplan}
+            {all}
+            {byId}
+            {links}
+            {viewer}
+            focusRecordId={floorplanFocusId}
+            onOpenRecord={open}
+            onReloadAll={reload}
+            onRun={run}
+            onNotice={msg => { notice = msg; }}
+          />
+        {:else if section.id === 'imports'}
           <Imports records={all} onpublished={reload} />
         {:else if section.kinds.length}
           {#if section.id === 'firewall'}
@@ -598,7 +630,7 @@
         {:else if firewallImport}
           <form onsubmit={event => { event.preventDefault(); void run(async () => {
             await api('/import/firewall', 'POST', JSON.parse(importText));
-            navigate(sections[6]);
+            navigate(sections.find(s => s.id === 'imports') ?? sections[0]);
             await reload();
             notice = 'Firewall snapshot staged for review.';
           }); }}>
@@ -612,6 +644,7 @@
             onBack={goBack} onOpen={open} onEdit={beginEdit}
             onReload={reload} onRun={run} onNotice={msg => { notice = msg; }}
             onShowOnMap={showHostOnMap}
+            onShowOnFloorPlan={showOnFloorPlan}
             onDeleted={async () => { closeDrawer(); await reload(); notice = 'Local record deleted.'; }}
           />
         {/if}

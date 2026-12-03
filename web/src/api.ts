@@ -1,8 +1,10 @@
+import type { DevicePlacement } from './siteplan/schema.ts';
+
 export type RecordItem = {
   id: string; kind: string; name: string; data: Record<string, unknown>; refs: Record<string, string>;
 };
 
-export type Entry = RecordItem & { dataset: string; updated_at: string; location_id: string | null; alternatives: RecordItem[] };
+export type Entry = RecordItem & { dataset: string; updated_at: string; location_id: string | null; placement?: DevicePlacement | null; alternatives: RecordItem[] };
 export type Source = { id: string; status: string; attempted_at: string | null; collected_at: string | null; detail: string | null; coverage: string | null };
 export type Link = { id: string; source: string; target: string; relation: string; status: string; record_id: string };
 export type Evidence = { dataset: string; method: string; ip: string | null; name: string | null; attachment: string | null; vlan: number | null; last_seen: string; active: boolean };
@@ -79,6 +81,8 @@ export function nodeCategory(item: Entry): string {
 
 export function recordSearchText(item: Entry, byId: Map<string, Entry>): string {
   const parts: string[] = [item.id, item.name, item.kind, item.dataset];
+  if (item.placement?.location_path) parts.push(item.placement.location_path);
+  if (item.placement?.mount) parts.push(item.placement.mount);
   for (const value of Object.values(item.data)) {
     if (value !== null && value !== undefined) parts.push(display(value));
   }

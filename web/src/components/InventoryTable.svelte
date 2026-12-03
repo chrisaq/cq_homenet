@@ -29,7 +29,7 @@
   }
 
   function locationName(row: Entry): string {
-    return byId.get(row.location_id ?? '')?.name || '';
+    return row.placement?.location_path || byId.get(row.location_id ?? '')?.name || '';
   }
 
   function addressSummary(row: Entry): unknown {

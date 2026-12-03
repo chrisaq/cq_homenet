@@ -23,6 +23,7 @@ class Entry(Record):
     dataset: str
     updated_at: str
     location_id: str | None = None
+    placement: dict | None = None
     alternatives: list[Alternative] = Field(default_factory=list)
 
 
@@ -132,6 +133,20 @@ def entries(db):
         if item and item.kind in PHYSICAL_KINDS and location and location.kind == "location":
             item.location_id = location.id
             item.refs["location"] = location.id
+    for row in db.execute("SELECT * FROM device_placements"):
+        item = grouped.get(row["record_id"])
+        if item and item.kind in PHYSICAL_KINDS:
+            item.placement = {
+                "record_id": row["record_id"],
+                "level_id": row["level_id"],
+                "x_m": row["x_m"],
+                "y_m": row["y_m"],
+                "z_m": row["z_m"],
+                "mount": row["mount"],
+                "location_path": row["location_path"],
+                "location_segments": json.loads(row["location_segments"]),
+                "updated_at": row["updated_at"],
+            }
     return sorted(grouped.values(), key=lambda item: (item.kind, item.name.casefold(), item.id))
 
 
@@ -150,6 +165,19 @@ def entry(db, identifier):
             if exists:
                 item.location_id = assignment["location_id"]
                 item.refs["location"] = assignment["location_id"]
+        placed = db.execute("SELECT * FROM device_placements WHERE record_id=?", (identifier,)).fetchone()
+        if placed:
+            item.placement = {
+                "record_id": placed["record_id"],
+                "level_id": placed["level_id"],
+                "x_m": placed["x_m"],
+                "y_m": placed["y_m"],
+                "z_m": placed["z_m"],
+                "mount": placed["mount"],
+                "location_path": placed["location_path"],
+                "location_segments": json.loads(placed["location_segments"]),
+                "updated_at": placed["updated_at"],
+            }
     return item
 
 

@@ -738,3 +738,233 @@ def test_cli_tokens_backup_and_wiki_parser(tmp_path, monkeypatch, capsys):
     assert any(r.id == "vlan:15" for r in records)
     assert any(r.id == "jack:house/1" for r in records)
 
+
+def _sample_siteplan() -> dict:
+    return {
+        "format": "siteplan",
+        "version": 1,
+        "unit": "m",
+        "name": "Test Property",
+        "site": {"width_m": 24, "height_m": 18, "north_deg": 0, "grid_m": 0.25},
+        "buildings": [
+            {
+                "id": "bld_house",
+                "name": "House",
+                "origin_m": [2, 2],
+                "rotation_deg": 0,
+                "footprint": [[0, 0], [10, 0], [10, 8], [0, 8]],
+            },
+            {
+                "id": "bld_garage",
+                "name": "Garage",
+                "origin_m": [14, 2],
+                "rotation_deg": 0,
+                "footprint": [[0, 0], [6, 0], [6, 5], [0, 5]],
+            },
+        ],
+        "levels": [
+            {
+                "id": "lvl_outdoor",
+                "building_id": None,
+                "name": "Garden",
+                "ordinal": 0,
+                "elevation_m": 0,
+                "ceiling_height_m": None,
+                "path_prefix": ["Garden"],
+            },
+            {
+                "id": "lvl_house_0",
+                "building_id": "bld_house",
+                "name": "House Ground",
+                "ordinal": 0,
+                "elevation_m": 0,
+                "ceiling_height_m": 2.5,
+                "path_prefix": ["House_ground"],
+            },
+            {
+                "id": "lvl_house_1",
+                "building_id": "bld_house",
+                "name": "House 2nd Floor",
+                "ordinal": 1,
+                "elevation_m": 2.8,
+                "ceiling_height_m": 2.4,
+                "path_prefix": ["House_upper"],
+            },
+        ],
+        "walls": [
+            {
+                "id": "w_north",
+                "level_id": "lvl_house_0",
+                "a": [0, 0],
+                "b": [10, 0],
+                "thickness_m": 0.24,
+                "kind": "exterior",
+                "openings": [
+                    {"id": "op_door", "kind": "door", "offset_m": 4.0, "width_m": 1.0, "swing": "in-left"},
+                ],
+            },
+        ],
+        "zones": [
+            {
+                "id": "z_bed",
+                "level_id": "lvl_house_0",
+                "parent_id": None,
+                "slug": "bedroom",
+                "name": "Bedroom",
+                "kind": "bedroom",
+                "polygon": [[0, 0], [4, 0], [4, 4], [0, 4]],
+            },
+            {
+                "id": "z_table",
+                "level_id": "lvl_house_0",
+                "parent_id": "z_bed",
+                "slug": "table",
+                "name": "Table",
+                "kind": "furniture",
+                "polygon": [[1, 1], [3, 1], [3, 2], [1, 2]],
+            },
+            {
+                "id": "z_west_wing",
+                "level_id": "lvl_house_0",
+                "parent_id": None,
+                "slug": "west_wing",
+                "name": "West Wing",
+                "kind": "custom",
+                "polygon": [[0, 0], [5, 0], [5, 8], [0, 8]],
+            },
+            {
+                "id": "z_upper_bed",
+                "level_id": "lvl_house_1",
+                "parent_id": None,
+                "slug": "bedroom",
+                "name": "Upper Bedroom",
+                "kind": "bedroom",
+                "polygon": [[0, 0], [4, 0], [4, 4], [0, 4]],
+            },
+        ],
+        "fixtures": [
+            {
+                "id": "fix_stairs",
+                "level_id": "lvl_house_0",
+                "kind": "stairs",
+                "label": "Up",
+                "x_m": 4.5,
+                "y_m": 1.0,
+                "width_m": 1.1,
+                "height_m": 2.6,
+                "rotation_deg": 0,
+                "connects_level_id": "lvl_house_1",
+            },
+        ],
+    }
+
+
+def test_floorplan_validation_and_colocated_placements(client):
+    assert login(client).status_code == 200
+
+    # Empty initially
+    initial = client.get("/api/v1/floorplan")
+    assert initial.status_code == 200
+    assert initial.json()["plan"] is None
+    assert initial.json()["placements"] == []
+
+    # Save valid multi-building, multi-story, overlapping-zone plan
+    plan = _sample_siteplan()
+    saved = client.put("/api/v1/floorplan", headers=HEADERS, json=plan)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["plan"]["name"] == "Test Property"
+
+    # Reject duplicate sibling path on same level
+    dup_plan = _sample_siteplan()
+    dup_plan["zones"].append({
+        "id": "z_bed_dup",
+        "level_id": "lvl_house_0",
+        "parent_id": None,
+        "slug": "bedroom",
+        "name": "Duplicate Bedroom",
+        "kind": "bedroom",
+        "polygon": [[5, 0], [9, 0], [9, 4], [5, 4]],
+    })
+    assert client.put("/api/v1/floorplan", headers=HEADERS, json=dup_plan).status_code == 422
+
+    # Reject invalid ADR 0004 segment (contains dot or wildcard)
+    bad_seg_plan = _sample_siteplan()
+    bad_seg_plan["zones"][0]["slug"] = "bad.slug"
+    assert client.put("/api/v1/floorplan", headers=HEADERS, json=bad_seg_plan).status_code == 422
+
+    # Create two local devices and place them co-located on the same shelf with different z_m
+    for dev_id, name in [("device:sw1", "Core Switch"), ("device:ap1", "Bedroom AP")]:
+        res = client.put(
+            f"/api/v1/inventory/{dev_id}",
+            headers=HEADERS,
+            json={"id": dev_id, "kind": "device", "name": name, "data": {"role": "switch"}, "refs": {}},
+        )
+        assert res.status_code == 200, res.text
+
+    p1 = client.put(
+        "/api/v1/placements/device:sw1",
+        headers=HEADERS,
+        json={
+            "level_id": "lvl_house_0",
+            "x_m": 2.0,
+            "y_m": 1.5,
+            "z_m": 0.8,
+            "mount": "shelf",
+            "location_segments": ["House_ground", "bedroom", "table", "shelf_1"],
+        },
+    )
+    assert p1.status_code == 200, p1.text
+    assert p1.json()["location_path"] == "House_ground.bedroom.table.shelf_1"
+
+    p2 = client.put(
+        "/api/v1/placements/device:ap1",
+        headers=HEADERS,
+        json={
+            "level_id": "lvl_house_0",
+            "x_m": 2.0,
+            "y_m": 1.5,
+            "z_m": 1.4,
+            "mount": "shelf",
+            "location_segments": ["House_ground", "bedroom", "table", "shelf_2"],
+        },
+    )
+    assert p2.status_code == 200, p2.text
+    assert p2.json()["location_path"] == "House_ground.bedroom.table.shelf_2"
+
+    # Reject wildcard segment in placement path
+    bad_p = client.put(
+        "/api/v1/placements/device:ap1",
+        headers=HEADERS,
+        json={
+            "level_id": "lvl_house_0",
+            "x_m": 2.0,
+            "y_m": 1.5,
+            "location_segments": ["House_ground", "*"],
+        },
+    )
+    assert bad_p.status_code == 422
+
+    # Placements appear both on /floorplan and embedded on /overview entries
+    fp = client.get("/api/v1/floorplan").json()
+    assert len(fp["placements"]) == 2
+    overview = client.get("/api/v1/overview").json()
+    by_id = {r["id"]: r for r in overview["records"]}
+    assert by_id["device:sw1"]["placement"]["location_path"] == "House_ground.bedroom.table.shelf_1"
+    assert by_id["device:ap1"]["placement"]["z_m"] == 1.4
+
+    # Deleting a local device cleans up its placement; explicit DELETE removes placement
+    assert client.delete("/api/v1/placements/device:ap1", headers=HEADERS).status_code == 200
+    assert client.delete("/api/v1/inventory/device:sw1", headers=HEADERS).status_code == 200
+    assert client.get("/api/v1/floorplan").json()["placements"] == []
+
+    # Viewer cannot modify floorplan or placements
+    assert login(client, "reader").status_code == 200
+    assert client.get("/api/v1/floorplan").status_code == 200
+    assert client.put("/api/v1/floorplan", headers=HEADERS, json=plan).status_code == 403
+    assert client.put(
+        "/api/v1/placements/device:ap1",
+        headers=HEADERS,
+        json={"level_id": "lvl_house_0", "x_m": 1, "y_m": 1, "location_segments": ["House_ground"]},
+    ).status_code == 403
+
+

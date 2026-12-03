@@ -7,7 +7,7 @@
 
   let {
     current, all, byId, links, sightings, viewer, canGoBack,
-    onBack, onOpen, onEdit, onDeleted, onReload, onShowOnMap, onRun, onNotice,
+    onBack, onOpen, onEdit, onDeleted, onReload, onShowOnMap, onShowOnFloorPlan, onRun, onNotice,
   }: {
     current: Entry;
     all: Entry[];
@@ -22,6 +22,7 @@
     onDeleted: () => Promise<void>;
     onReload: () => Promise<void>;
     onShowOnMap: (mode: 'physical' | 'logical', id: string) => void;
+    onShowOnFloorPlan?: (id: string) => void;
     onRun: (action: () => Promise<void>) => Promise<void>;
     onNotice: (message: string) => void;
   } = $props();
@@ -100,7 +101,27 @@
   {/if}
 
   {#if isPhysical}
-    <h3>Location</h3>
+    <h3>Floor plan placement</h3>
+    {#if current.placement}
+      <div class="fp-drawer-card">
+        <div class="mono fp-drawer-path">{current.placement.location_path}</div>
+        <div class="fp-drawer-meta muted">
+          ({current.placement.x_m.toFixed(2)} m, {current.placement.y_m.toFixed(2)} m{current.placement.z_m !== null && current.placement.z_m !== undefined ? `, z=${current.placement.z_m.toFixed(1)} m` : ''})
+          {#if current.placement.mount} · {current.placement.mount}{/if}
+        </div>
+        {#if onShowOnFloorPlan}
+          <button class="text-button" type="button" onclick={() => onShowOnFloorPlan(current.id)}>Show on floor plan →</button>
+        {/if}
+      </div>
+    {:else}
+      <p class="muted">Not placed on floor plan yet.
+        {#if onShowOnFloorPlan}
+          <button class="text-button" type="button" onclick={() => onShowOnFloorPlan(current.id)}>Open floor plan</button>
+        {/if}
+      </p>
+    {/if}
+
+    <h3>Legacy location</h3>
     {#if viewer.role === 'admin'}
       {#key current.id}
         <form class="location-editor" onsubmit={event => {

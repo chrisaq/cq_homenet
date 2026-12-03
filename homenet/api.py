@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from homenet_tools.models import Capture
 
-from . import review, store
+from . import floorplan, review, store
 from .store import Entry, Kind, Record
 
 passwords = PasswordHash.recommended()
@@ -340,6 +340,54 @@ def detail(identifier: str) -> Entry:
     raise HTTPException(404, "Record not found")
 
 
+@app.get("/api/v1/floorplan", dependencies=[Depends(identity)])
+def get_floorplan_view() -> floorplan.FloorPlanSnapshot:
+    with store.connect() as db:
+        plan, updated_at, updated_by = floorplan.get_floorplan(db)
+        return floorplan.FloorPlanSnapshot(
+            plan=plan,
+            placements=floorplan.list_placements(db),
+            updated_at=updated_at,
+            updated_by=updated_by,
+        )
+
+
+@app.put("/api/v1/floorplan")
+def put_floorplan(payload: floorplan.SitePlan, user: Identity = Depends(admin)) -> floorplan.FloorPlanSnapshot:
+    try:
+        with store.connect(write=True) as db:
+            saved, updated_at = floorplan.save_floorplan(db, payload, user.username)
+            return floorplan.FloorPlanSnapshot(
+                plan=saved,
+                placements=floorplan.list_placements(db),
+                updated_at=updated_at,
+                updated_by=user.username,
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.put("/api/v1/placements/{record_id:path}")
+def put_placement(record_id: str, payload: floorplan.DevicePlacementInput,
+                  user: Identity = Depends(admin)) -> floorplan.DevicePlacement:
+    with store.connect(write=True) as db:
+        item = store.entry(db, record_id)
+        if not item or item.kind not in store.PHYSICAL_KINDS:
+            raise HTTPException(404, "Physical inventory record not found")
+        try:
+            return floorplan.set_placement(db, item.id, payload, user.username)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+@app.delete("/api/v1/placements/{record_id:path}")
+def remove_placement(record_id: str, user: Identity = Depends(admin)):
+    with store.connect(write=True) as db:
+        if not floorplan.delete_placement(db, record_id, user.username):
+            raise HTTPException(404, "Placement not found")
+    return {"status": "ok"}
+
+
 @app.put("/api/v1/physical-location")
 def assign_location(payload: PhysicalLocation, user: Identity = Depends(admin)) -> PhysicalLocation:
     with store.connect(write=True) as db:
@@ -451,6 +499,7 @@ def remove(identifier: str, user: Identity = Depends(admin)):
         db.execute("DELETE FROM records WHERE dataset='local' AND id=?", (identifier,))
         if not has_fallback:
             db.execute("DELETE FROM physical_locations WHERE record_id=?", (identifier,))
+            db.execute("DELETE FROM device_placements WHERE record_id=?", (identifier,))
         store.audit(db, user.username, "remove", identifier, row["payload"])
     return {"status": "ok"}
 
