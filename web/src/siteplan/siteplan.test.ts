@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildLocationTree,
   createSampleSitePlan,
+  effectiveLevelFootprint,
   floorLabel,
   parseDottedLocation,
   resolveZonePaths,
@@ -57,6 +58,22 @@ describe('siteplan schema & validation', () => {
     assert.equal(floorLabel(1), '2nd floor');
     assert.equal(floorLabel(2), '3rd floor');
     assert.equal(floorLabel(3), '4th floor');
+  });
+
+  it('supports optional smaller per-level footprints overriding the building footprint', () => {
+    const plan = createSampleSitePlan();
+    const house = plan.buildings.find(b => b.id === 'bld:house')!;
+    const floor2 = plan.levels.find(l => l.id === 'lvl:house-1')!;
+    assert.deepEqual(effectiveLevelFootprint(floor2, house), house.footprint);
+
+    floor2.footprint = [[0, 0], [7.5, 0], [7.5, 6.0], [0, 6.0]];
+    assert.deepEqual(validateSitePlan(plan), []);
+    assert.equal(polygonAreaM2(effectiveLevelFootprint(floor2, house)!), 45);
+    const svg = exportSitePlanSvg(plan, [], { levelId: floor2.id });
+    assert.ok(svg.includes('stroke-dasharray="0.22 0.14"'));
+
+    floor2.footprint = [[0, 0], [5, 0], [5, 0]];
+    assert.ok(validateSitePlan(plan).some(e => e.includes('custom footprint')));
   });
 
   it('validates dotted location paths matching chains-automation ADR 0004', () => {

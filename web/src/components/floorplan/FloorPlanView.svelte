@@ -9,7 +9,7 @@
   } from '../../siteplan/schema.ts';
   import {
     buildLocationTree, createBlankSitePlan, createSampleSitePlan,
-    floorLabel, resolveZonePaths, validateSitePlan,
+    effectiveLevelFootprint, floorLabel, resolveZonePaths, validateSitePlan,
   } from '../../siteplan/schema.ts';
   import {
     buildingBounds, clusterPlacedItems, distanceM, formatLengthM,
@@ -276,12 +276,13 @@
     if (scope !== 'overview' && currentLevel) {
       return { levelId: currentLevel.id, xM: worldPt[0], yM: worldPt[1] };
     }
-    // In Property Overview: check if click lands inside an active building's polygon footprint
+    // In Property Overview: check if click lands inside an active building's floor polygon footprint
     for (const bld of plan.buildings) {
       const local = siteToLocal(worldPt, bld);
-      if (pointInPolygon(local, bld.footprint)) {
-        const match = buildingActiveLevel(bld);
-        if (match) return { levelId: match.id, xM: local[0], yM: local[1] };
+      const match = buildingActiveLevel(bld);
+      const fp = match ? effectiveLevelFootprint(match, bld) : null;
+      if (match && fp && pointInPolygon(local, fp)) {
+        return { levelId: match.id, xM: local[0], yM: local[1] };
       }
     }
     if (outdoorLevel) {
@@ -1125,14 +1126,27 @@
               {@const pillW = Math.max(3.6, pillLabel.length * 0.22 + 0.85)}
               <g transform={`translate(${bld.origin_m[0]}, ${bld.origin_m[1]}) rotate(${bld.rotation_deg})`}>
                 {#if bLvl}
+                  {@const lvlFp = effectiveLevelFootprint(bLvl, bld) ?? bld.footprint}
+                  {@const lvlCenter = polygonCentroid(lvlFp)}
+                  {#if bLvl.footprint && bLvl.footprint.length >= 3}
+                    <!-- Lower-roof / full-building footprint shown as muted hatch under smaller story -->
+                    <polygon
+                      points={polygonPointsAttr(bld.footprint)}
+                      fill="url(#fp-roof-hatch)"
+                      fill-opacity="0.72"
+                      stroke="#98abb3"
+                      stroke-width="0.06"
+                      stroke-dasharray="0.24 0.14"
+                    />
+                  {/if}
                   <polygon
-                    points={polygonPointsAttr(bld.footprint)}
+                    points={polygonPointsAttr(lvlFp)}
                     fill="#ffffff"
                     stroke="#9eb2ba"
                     stroke-width="0.06"
                     filter="url(#fp-building-shadow)"
                   />
-                  {@render renderLevelGeometry(bLvl, false, showDimensions, bCenter)}
+                  {@render renderLevelGeometry(bLvl, false, showDimensions, lvlCenter)}
                 {:else}
                   <!-- Architectural roof silhouette clipped to exact polygon footprint -->
                   {@const roofCenter = polygonCentroid(bld.footprint)}
@@ -1215,11 +1229,22 @@
           {:else if currentLevel}
             <!-- Single-building floor view -->
             {@const curBld = currentLevel.building_id ? buildingById.get(currentLevel.building_id) : undefined}
-            {@const curBounds = curBld ? buildingBounds(curBld) : null}
-            {@const curCenter: Point2D | null = curBounds ? [curBounds.minX + curBounds.width / 2, curBounds.minY + curBounds.height / 2] : null}
-            {#if curBld}
+            {@const curFp = curBld ? (effectiveLevelFootprint(currentLevel, curBld) ?? curBld.footprint) : null}
+            {@const curCenter: Point2D | null = curFp ? polygonCentroid(curFp) : null}
+            {#if curBld && curFp}
+              {#if currentLevel.footprint && currentLevel.footprint.length >= 3}
+                <!-- Lower-roof / full-building outline beneath a custom-sized story -->
+                <polygon
+                  points={polygonPointsAttr(curBld.footprint)}
+                  fill="url(#fp-roof-hatch)"
+                  fill-opacity="0.72"
+                  stroke="#98abb3"
+                  stroke-width="0.06"
+                  stroke-dasharray="0.24 0.14"
+                />
+              {/if}
               <polygon
-                points={polygonPointsAttr(curBld.footprint)}
+                points={polygonPointsAttr(curFp)}
                 fill="#ffffff"
                 stroke="#b9c8ce"
                 stroke-width="0.06"

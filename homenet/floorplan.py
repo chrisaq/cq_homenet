@@ -68,6 +68,7 @@ class Level(BaseModel):
     elevation_m: float = Field(default=0.0, ge=-100, le=500)
     ceiling_height_m: float | None = Field(default=2.4, gt=0, le=50)
     path_prefix: list[str] = Field(default_factory=list, max_length=16)
+    footprint: list[Point2D] | None = Field(default=None, min_length=3, max_length=256)
 
 
 class Opening(BaseModel):
@@ -169,6 +170,8 @@ def validate_plan(plan: SitePlan) -> SitePlan:
             raise ValueError(f"Duplicate level ID {lvl.id}")
         if lvl.building_id is not None and lvl.building_id not in buildings:
             raise ValueError(f"Level {lvl.id} references unknown building {lvl.building_id}")
+        if lvl.footprint is not None and _polygon_area(lvl.footprint) <= 1e-6:
+            raise ValueError(f"Level {lvl.name} footprint must have non-zero area")
         validate_segments(lvl.path_prefix, allow_empty=True)
         levels[lvl.id] = lvl
 

@@ -21,7 +21,7 @@ A single `property.siteplan.v1.json` file can be exported from either app and im
   - Every `Level` linked to a `building_id` stores its walls, zones, fixtures, and device placements in that **building's local meters**, so buildings can be rotated or repositioned on the lot without rewriting room measurements.
   - Outdoor levels have `building_id: null` and store geometry directly in site meters.
 - **Vertical axis (`z`-axis)**:
-  - Each `Level` has an integer `ordinal` (`-1` basement, `0` ground floor, `1` 2nd floor, …) and `elevation_m` (floor slab height relative to ground datum).
+  - Each `Level` has an integer `ordinal` (`-1` basement, `0` 1st floor / ground level, `1` 2nd floor, …), `elevation_m` (floor slab height relative to ground datum), and an optional `footprint` polygon override (`Point2D[] | null`) when a story (such as a 2nd floor, loft, or basement) has a smaller or different slab footprint than the building's main footprint.
   - Each `DevicePlacement` stores an optional `z_m` (meters above the level's floor slab, e.g., `1.6 m` for top of rack, `2.4 m` for ceiling AP) and `mount` (`floor | shelf | rack | wall | ceiling | desk | outdoor`).
 
 ---

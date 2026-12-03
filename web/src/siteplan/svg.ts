@@ -3,6 +3,7 @@
  * Zero framework dependencies — shared by Svelte 5 and SolidJS 2 renderers.
  */
 import type { Building, Fixture, Level, Opening, PlacedItem, Point2D, SitePlan, Wall, Zone, ZoneKind } from './schema.ts';
+import { effectiveLevelFootprint } from './schema.ts';
 import { buildingBounds, clusterPlacedItems, distanceM, formatLengthM, localToSite, polygonAreaM2, polygonCentroid } from './geometry.ts';
 
 export type ZoneStyle = { fill: string; stroke: string; label: string; dash?: string };
@@ -237,7 +238,13 @@ export function exportSitePlanSvg(
       vbY = b.minY - 1.2;
       vbW = b.width + 2.4;
       vbH = b.height + 2.4;
-      body.push(`<polygon points="${polygonPointsAttr(bld.footprint)}" fill="#ffffff" stroke="#b9c7cc" stroke-width="0.06" />`);
+      const lvlFp = effectiveLevelFootprint(singleLevel, bld);
+      if (singleLevel.footprint && singleLevel.footprint.length >= 3) {
+        body.push(`<polygon points="${polygonPointsAttr(bld.footprint)}" fill="#e9eff0" stroke="#9fb3bb" stroke-width="0.06" stroke-dasharray="0.22 0.14" />`);
+      }
+      if (lvlFp) {
+        body.push(`<polygon points="${polygonPointsAttr(lvlFp)}" fill="#ffffff" stroke="#b9c7cc" stroke-width="0.06" />`);
+      }
     }
     const zones = plan.zones.filter(z => z.level_id === singleLevel.id);
     for (const z of zones.filter(z => !z.parent_id)) body.push(renderZoneSvg(z, false));
@@ -268,9 +275,14 @@ export function exportSitePlanSvg(
         body.push(`<g opacity="0.45"><polygon points="${polygonPointsAttr(worldFp)}" fill="#e9eff1" stroke="#8ea1a8" stroke-width="0.08" stroke-dasharray="0.25 0.15" /><text x="${cx.toFixed(3)}" y="${cy.toFixed(3)}" text-anchor="middle" font-size="0.45" fill="#526871">${escapeXml(bld.name)} (roof)</text></g>`);
         continue;
       }
-      const inner: string[] = [
-        `<polygon points="${polygonPointsAttr(bld.footprint)}" fill="#ffffff" stroke="#b9c7cc" stroke-width="0.06" />`,
-      ];
+      const lvlFp = effectiveLevelFootprint(lvl, bld);
+      const inner: string[] = [];
+      if (lvl.footprint && lvl.footprint.length >= 3) {
+        inner.push(`<polygon points="${polygonPointsAttr(bld.footprint)}" fill="#e9eff0" stroke="#9fb3bb" stroke-width="0.06" stroke-dasharray="0.22 0.14" />`);
+      }
+      if (lvlFp) {
+        inner.push(`<polygon points="${polygonPointsAttr(lvlFp)}" fill="#ffffff" stroke="#b9c7cc" stroke-width="0.06" />`);
+      }
       const zones = plan.zones.filter(z => z.level_id === lvl.id);
       for (const z of zones.filter(z => !z.parent_id)) inner.push(renderZoneSvg(z, false));
       for (const z of zones.filter(z => Boolean(z.parent_id))) inner.push(renderZoneSvg(z, true));

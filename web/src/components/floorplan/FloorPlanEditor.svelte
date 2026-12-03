@@ -4,7 +4,7 @@
     Building, Fixture, FixtureKind, Level, Opening, Point2D, SitePlan, Wall, Zone, ZoneKind,
   } from '../../siteplan/schema.ts';
   import {
-    FLOOR_OPTIONS, floorLabel, floorSlugSuffix, resolveZonePaths, slugifySegment, validateSitePlan,
+    effectiveLevelFootprint, FLOOR_OPTIONS, floorLabel, floorSlugSuffix, resolveZonePaths, slugifySegment, validateSitePlan,
   } from '../../siteplan/schema.ts';
   import {
     buildingBounds, distanceM, formatLengthM, localToSite, polygonAreaM2, polygonCentroid,
@@ -20,6 +20,7 @@
     | { type: 'zone'; id: string }
     | { type: 'fixture'; id: string }
     | { type: 'building'; id: string }
+    | { type: 'level_footprint'; id: string }
     | null;
 
   const ZONE_KINDS: ZoneKind[] = [
@@ -84,6 +85,7 @@
     | { kind: 'zone_body'; id: string; startWorld: Point2D; origPoly: Point2D[]; moved: boolean }
     | { kind: 'building_body'; id: string; offsetX: number; offsetY: number; moved: boolean }
     | { kind: 'building_vertex'; id: string; index: number; inLocalFrame: boolean; moved: boolean }
+    | { kind: 'level_vertex'; id: string; index: number; moved: boolean }
     | null
   >(null);
 
@@ -142,6 +144,9 @@
   );
   const selectedBuilding = $derived(
     selection?.type === 'building' ? draft.buildings.find(b => b.id === selection!.id) ?? null : null,
+  );
+  const selectedLevelFootprint = $derived(
+    selection?.type === 'level_footprint' ? draft.levels.find(l => l.id === selection!.id) ?? null : null,
   );
 
   // Check if newLevelBuildingId + newLevelOrdinal already exists
@@ -564,6 +569,18 @@
             draft.buildings = [...draft.buildings];
           }
         }
+      } else if (ds.kind === 'level_vertex') {
+        const lvl = draft.levels.find(l => l.id === ds.id);
+        if (lvl?.footprint && lvl.footprint[ds.index]) {
+          const snapped = snappedWorld(raw);
+          const cur = lvl.footprint[ds.index];
+          if (snapped[0] !== cur[0] || snapped[1] !== cur[1]) {
+            if (!ds.moved) { pushUndo(); ds.moved = true; }
+            lvl.footprint[ds.index] = snapped;
+            lvl.footprint = [...lvl.footprint];
+            draft.levels = [...draft.levels];
+          }
+        }
       }
       return;
     }
@@ -719,8 +736,8 @@
     pushUndo();
     const kept = draft.walls.filter(w => !(targetIds.has(w.level_id) && w.kind === 'exterior'));
     const created: Wall[] = [];
-    const fp = bld.footprint;
     for (const lvl of targetLevels) {
+      const fp = effectiveLevelFootprint(lvl, bld) ?? bld.footprint;
       for (let i = 0; i < fp.length; i++) {
         const a: Point2D = [fp[i][0], fp[i][1]];
         const b: Point2D = [fp[(i + 1) % fp.length][0], fp[(i + 1) % fp.length][1]];
@@ -737,6 +754,68 @@
       }
     }
     draft.walls = [...kept, ...created];
+  }
+
+  function startCustomLevelFootprint(lvl: Level, bld: Building) {
+    if (!lvl.footprint || lvl.footprint.length < 3) {
+      pushUndo();
+      lvl.footprint = bld.footprint.map(p => [...p]);
+      draft.levels = [...draft.levels];
+    }
+    selection = { type: 'level_footprint', id: lvl.id };
+  }
+
+  function insertLevelCorner(lvl: Level, afterIndex: number, startDrag = false) {
+    if (!lvl.footprint) return;
+    const a = lvl.footprint[afterIndex];
+    const b = lvl.footprint[(afterIndex + 1) % lvl.footprint.length];
+    const mid: Point2D = [roundM((a[0] + b[0]) / 2, 0.05), roundM((a[1] + b[1]) / 2, 0.05)];
+    pushUndo();
+    lvl.footprint = [
+      ...lvl.footprint.slice(0, afterIndex + 1),
+      mid,
+      ...lvl.footprint.slice(afterIndex + 1),
+    ];
+    draft.levels = [...draft.levels];
+    if (startDrag) {
+      dragState = { kind: 'level_vertex', id: lvl.id, index: afterIndex + 1, moved: true };
+    }
+  }
+
+  function removeLevelCorner(lvl: Level, index: number) {
+    if (!lvl.footprint || lvl.footprint.length <= 3) return;
+    pushUndo();
+    lvl.footprint = lvl.footprint.filter((_, i) => i !== index);
+    draft.levels = [...draft.levels];
+  }
+
+  function polyBounds(poly: Point2D[]) {
+    const xs = poly.map(p => p[0]);
+    const ys = poly.map(p => p[1]);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+    return { minX, minY, maxX, maxY, width: roundM(maxX - minX, 0.05), height: roundM(maxY - minY, 0.05) };
+  }
+
+  function setLevelFootprintRect(lvl: Level, minX: number, minY: number, width: number, height: number) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return;
+    pushUndo();
+    lvl.footprint = [
+      [roundM(minX, 0.05), roundM(minY, 0.05)],
+      [roundM(minX + width, 0.05), roundM(minY, 0.05)],
+      [roundM(minX + width, 0.05), roundM(minY + height, 0.05)],
+      [roundM(minX, 0.05), roundM(minY + height, 0.05)],
+    ];
+    draft.levels = [...draft.levels];
+  }
+
+  function resetLevelFootprint(lvl: Level) {
+    pushUndo();
+    lvl.footprint = null;
+    draft.levels = [...draft.levels];
+    selection = null;
   }
 
   function updateWallLength(wall: Wall, rawVal: string) {
@@ -1158,6 +1237,10 @@
             <rect width="2" height="2" fill="url(#fp-ed-grid-sm)" />
             <path d="M 2 0 L 0 0 0 2" fill="none" stroke="#cfdce0" stroke-width="0.032" />
           </pattern>
+          <pattern id="fp-ed-roof-hatch" width="0.7" height="0.7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+            <rect width="0.7" height="0.7" fill="#e9eff0" />
+            <line x1="0" y1="0" x2="0" y2="0.7" stroke="#cfdadd" stroke-width="0.09" />
+          </pattern>
         </defs>
 
         <!-- Background architectural paper & metric grid -->
@@ -1177,10 +1260,21 @@
           />
         {/if}
 
-        <!-- Site boundary or building footprint -->
+        <!-- Site boundary or building/level footprint -->
         {#if activeBuilding}
+          {@const curLvlFp = effectiveLevelFootprint(activeLevel, activeBuilding) ?? activeBuilding.footprint}
+          {#if activeLevel?.footprint && activeLevel.footprint.length >= 3}
+            <polygon
+              points={polygonPointsAttr(activeBuilding.footprint)}
+              fill="url(#fp-ed-roof-hatch)"
+              fill-opacity="0.72"
+              stroke="#97abb3"
+              stroke-width="0.06"
+              stroke-dasharray="0.22 0.14"
+            />
+          {/if}
           <polygon
-            points={polygonPointsAttr(activeBuilding.footprint)}
+            points={polygonPointsAttr(curLvlFp)}
             fill="#ffffff"
             stroke="#9fb4bc"
             stroke-width="0.06"
@@ -1490,6 +1584,45 @@
               aria-label={`Drag building corner ${idx + 1}`}
               onpointerdown={e => { e.stopPropagation(); if (e.button === 0) dragState = { kind: 'building_vertex', id: selectedBuilding.id, index: idx, inLocalFrame: inLocal, moved: false }; }}
               oncontextmenu={e => { e.preventDefault(); e.stopPropagation(); removeBuildingCorner(selectedBuilding, idx); }}
+            />
+          {/each}
+        {/if}
+
+        <!-- Selected Level Custom Footprint Vertex & Edge-Midpoint Handles -->
+        {#if selectedLevelFootprint && selectedLevelFootprint.id === activeLevelId && selectedLevelFootprint.footprint}
+          {@const lvlPts = selectedLevelFootprint.footprint}
+          <polygon
+            points={polygonPointsAttr(lvlPts)}
+            fill="none"
+            stroke="#20635c"
+            stroke-width="0.1"
+            stroke-dasharray="0.22 0.12"
+            pointer-events="none"
+          />
+          {#each lvlPts as pt, idx (idx)}
+            {@const nextPt = lvlPts[(idx + 1) % lvlPts.length]}
+            {@const midX = (pt[0] + nextPt[0]) / 2}
+            {@const midY = (pt[1] + nextPt[1]) / 2}
+            <g
+              class="fp-mid-handle"
+              role="button"
+              tabindex="0"
+              aria-label={`Insert floor corner on edge ${idx + 1}`}
+              onpointerdown={e => { e.stopPropagation(); if (e.button === 0) insertLevelCorner(selectedLevelFootprint, idx, true); }}
+            >
+              <circle cx={midX} cy={midY} r="0.14" fill="#e6f5f2" stroke="#20635c" stroke-width="0.045" />
+              <line x1={midX - 0.065} y1={midY} x2={midX + 0.065} y2={midY} stroke="#20635c" stroke-width="0.038" />
+              <line x1={midX} y1={midY - 0.065} x2={midX} y2={midY + 0.065} stroke="#20635c" stroke-width="0.038" />
+            </g>
+            <circle
+              cx={pt[0]} cy={pt[1]} r="0.18"
+              fill="#ffffff" stroke="#20635c" stroke-width="0.07"
+              class="fp-handle"
+              role="button"
+              tabindex="0"
+              aria-label={`Drag floor corner ${idx + 1}`}
+              onpointerdown={e => { e.stopPropagation(); if (e.button === 0) dragState = { kind: 'level_vertex', id: selectedLevelFootprint.id, index: idx, moved: false }; }}
+              oncontextmenu={e => { e.preventDefault(); e.stopPropagation(); removeLevelCorner(selectedLevelFootprint, idx); }}
             />
           {/each}
         {/if}
@@ -1809,6 +1942,47 @@
         </div>
         <p class="muted fp-hint">Syncing replaces only exterior walls to match the footprint while keeping interior walls and zones.</p>
 
+      {:else if selectedLevelFootprint && selectedLevelFootprint.footprint}
+        {@const lb = polyBounds(selectedLevelFootprint.footprint)}
+        {@const lvlBld = selectedLevelFootprint.building_id ? draft.buildings.find(b => b.id === selectedLevelFootprint.building_id) ?? null : null}
+        <div class="fp-insp-head">
+          <h4>Floor shape · {selectedLevelFootprint.name}</h4>
+          <button type="button" class="text-button" onclick={() => { selection = null; }}>Done</button>
+        </div>
+        <p class="muted fp-hint">
+          Custom slab for this floor only ({selectedLevelFootprint.footprint.length} corners · {polygonAreaM2(selectedLevelFootprint.footprint).toFixed(1)} m²).
+          Lower building areas outside this slab render as a hatched roof.
+        </p>
+        <div class="fp-grid-2">
+          <label>Left X (m)
+            <input type="number" step="0.25" value={roundM(lb.minX, 0.05)} onchange={e => setLevelFootprintRect(selectedLevelFootprint, Number(e.currentTarget.value), lb.minY, lb.width, lb.height)} />
+          </label>
+          <label>Top Y (m)
+            <input type="number" step="0.25" value={roundM(lb.minY, 0.05)} onchange={e => setLevelFootprintRect(selectedLevelFootprint, lb.minX, Number(e.currentTarget.value), lb.width, lb.height)} />
+          </label>
+          <label>Width (m)
+            <input type="number" step="0.25" min="1" value={lb.width} onchange={e => setLevelFootprintRect(selectedLevelFootprint, lb.minX, lb.minY, Number(e.currentTarget.value), lb.height)} />
+          </label>
+          <label>Depth (m)
+            <input type="number" step="0.25" min="1" value={lb.height} onchange={e => setLevelFootprintRect(selectedLevelFootprint, lb.minX, lb.minY, lb.width, Number(e.currentTarget.value))} />
+          </label>
+        </div>
+        <p class="muted fp-hint">Tip: typing Width/Depth snaps to a clean rectangle; or drag any corner / click <strong>+</strong> midpoints for a custom polygon (right-click corner to remove).</p>
+        <div class="fp-inline-row">
+          <button type="button" class="light fp-btn-xs" onclick={() => insertLevelCorner(selectedLevelFootprint, 0)}>+ Add corner</button>
+          {#if selectedLevelFootprint.footprint.length > 3}
+            <button type="button" class="light fp-btn-xs" onclick={() => removeLevelCorner(selectedLevelFootprint, selectedLevelFootprint.footprint!.length - 1)}>Remove corner</button>
+          {/if}
+        </div>
+        {#if lvlBld}
+          <button type="button" class="light fp-btn-sm" onclick={() => syncExteriorWallsToFootprint(lvlBld, true)}>
+            Sync exterior walls on this floor
+          </button>
+        {/if}
+        <button type="button" class="text-button danger-link" onclick={() => resetLevelFootprint(selectedLevelFootprint)}>
+          Reset to full building footprint
+        </button>
+
       {:else}
         <div class="fp-insp-head">
           <h4>Active level</h4>
@@ -1818,9 +1992,16 @@
         </div>
         {#if activeLevel}
           {#if activeBuilding}
-            <button type="button" class="light fp-btn-sm" onclick={() => { selection = { type: 'building', id: activeBuilding.id }; }}>
-              Edit {activeBuilding.name} footprint ({activeBuilding.footprint.length} corners)
-            </button>
+            <div class="fp-tool-group">
+              <button type="button" class="light fp-btn-sm" onclick={() => startCustomLevelFootprint(activeLevel, activeBuilding)}>
+                {activeLevel.footprint
+                  ? `Edit this floor's custom shape (${activeLevel.footprint.length} corners)`
+                  : 'Customize this floor’s shape (smaller / different)'}
+              </button>
+              <button type="button" class="light fp-btn-sm" onclick={() => { selection = { type: 'building', id: activeBuilding.id }; }}>
+                Edit {activeBuilding.name} footprint ({activeBuilding.footprint.length} corners)
+              </button>
+            </div>
           {/if}
           <label>Level name
             <input type="text" bind:value={activeLevel.name} oninput={() => { draft.levels = [...draft.levels]; dirty = true; }} />

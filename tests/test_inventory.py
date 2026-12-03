@@ -868,11 +868,18 @@ def test_floorplan_validation_and_colocated_placements(client):
     assert initial.json()["plan"] is None
     assert initial.json()["placements"] == []
 
-    # Save valid multi-building, multi-story, overlapping-zone plan
+    # Save valid multi-building, multi-story, overlapping-zone plan (with smaller custom 2nd-floor footprint)
     plan = _sample_siteplan()
+    plan["levels"][2]["footprint"] = [[0, 0], [6, 0], [6, 5], [0, 5]]
     saved = client.put("/api/v1/floorplan", headers=HEADERS, json=plan)
     assert saved.status_code == 200, saved.text
     assert saved.json()["plan"]["name"] == "Test Property"
+    assert saved.json()["plan"]["levels"][2]["footprint"] == [[0.0, 0.0], [6.0, 0.0], [6.0, 5.0], [0.0, 5.0]]
+
+    # Reject zero-area custom level footprint
+    zero_fp = _sample_siteplan()
+    zero_fp["levels"][2]["footprint"] = [[0, 0], [5, 0], [5, 0]]
+    assert client.put("/api/v1/floorplan", headers=HEADERS, json=zero_fp).status_code == 422
 
     # Reject duplicate sibling path on same level
     dup_plan = _sample_siteplan()

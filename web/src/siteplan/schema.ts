@@ -28,6 +28,8 @@ export type Level = {
   elevation_m: number;
   ceiling_height_m: number | null;
   path_prefix: string[];
+  /** Optional custom floor-slab polygon in building-local meters (overrides building.footprint for smaller/larger floors). */
+  footprint?: Point2D[] | null;
 };
 
 export type OpeningKind = 'door' | 'window' | 'passage';
@@ -278,6 +280,12 @@ export function resolveZonePaths(plan: SitePlan): Map<string, ResolvedZonePath> 
   return out;
 }
 
+export function effectiveLevelFootprint(level: Level | null | undefined, building: Building | null | undefined): Point2D[] | null {
+  if (level?.footprint && level.footprint.length >= 3) return level.footprint;
+  if (building?.footprint && building.footprint.length >= 3) return building.footprint;
+  return null;
+}
+
 export function validateSitePlan(plan: SitePlan): string[] {
   const errors: string[] = [];
   if (plan.format !== 'siteplan' || plan.version !== 1 || plan.unit !== 'm') {
@@ -300,6 +308,9 @@ export function validateSitePlan(plan: SitePlan): string[] {
     lvlById.set(lvl.id, lvl);
     if (lvl.building_id && !bldIds.has(lvl.building_id)) {
       errors.push(`Level "${lvl.name}" references unknown building ${lvl.building_id}`);
+    }
+    if (lvl.footprint && (lvl.footprint.length < 3 || polygonAreaM2Raw(lvl.footprint) <= 1e-6)) {
+      errors.push(`Level "${lvl.name}" custom footprint must have non-zero area`);
     }
     for (const seg of lvl.path_prefix) {
       const err = validateSegment(seg);
