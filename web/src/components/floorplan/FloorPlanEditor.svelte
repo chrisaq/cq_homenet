@@ -158,6 +158,26 @@
     return existing ? `This building already has a ${floorLabel(Number(newLevelOrdinal))} ("${existing.name}").` : '';
   });
 
+  // Live X/Y metric ruler ticks pinned to the top and left edges of the viewport
+  const rulerGuide = $derived.by(() => {
+    const step = view.w <= 8 ? 0.5 : view.w <= 22 ? 1 : view.w <= 48 ? 2 : 5;
+    const bar = Math.max(0.28, view.w * 0.024);
+    const font = bar * 0.44;
+    const startX = Math.floor(view.x / step) * step;
+    const endX = Math.ceil((view.x + view.w) / step) * step;
+    const xTicks: number[] = [];
+    for (let x = startX; x <= endX + 1e-6; x += step) {
+      xTicks.push(Number(x.toFixed(2)));
+    }
+    const startY = Math.floor(view.y / step) * step;
+    const endY = Math.ceil((view.y + view.h) / step) * step;
+    const yTicks: number[] = [];
+    for (let y = startY; y <= endY + 1e-6; y += step) {
+      yTicks.push(Number(y.toFixed(2)));
+    }
+    return { step, bar, font, xTicks, yTicks };
+  });
+
   function uid(prefix: string): string {
     return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
   }
@@ -1686,11 +1706,77 @@
         {#if cursorM && tool !== 'select'}
           <circle cx={cursorM[0]} cy={cursorM[1]} r="0.09" fill="#20635c" pointer-events="none" />
         {/if}
+
+        <!-- Origin (0,0) reference axes & live X/Y crosshair + viewport rulers -->
+        <g pointer-events="none">
+          <!-- Subtle origin axes (x=0, y=0) -->
+          <line x1={0} y1={view.y} x2={0} y2={view.y + view.h} stroke="#20635c" stroke-opacity="0.22" stroke-width={rulerGuide.bar * 0.045} stroke-dasharray={`${rulerGuide.bar * 0.25} ${rulerGuide.bar * 0.18}`} />
+          <line x1={view.x} y1={0} x2={view.x + view.w} y2={0} stroke="#20635c" stroke-opacity="0.22" stroke-width={rulerGuide.bar * 0.045} stroke-dasharray={`${rulerGuide.bar * 0.25} ${rulerGuide.bar * 0.18}`} />
+
+          <!-- Live cursor X/Y crosshair lines -->
+          {#if cursorM}
+            <line x1={cursorM[0]} y1={view.y + rulerGuide.bar} x2={cursorM[0]} y2={view.y + view.h} stroke="#20635c" stroke-opacity="0.32" stroke-width={rulerGuide.bar * 0.04} stroke-dasharray={`${rulerGuide.bar * 0.2} ${rulerGuide.bar * 0.15}`} />
+            <line x1={view.x + rulerGuide.bar} y1={cursorM[1]} x2={view.x + view.w} y2={cursorM[1]} stroke="#20635c" stroke-opacity="0.32" stroke-width={rulerGuide.bar * 0.04} stroke-dasharray={`${rulerGuide.bar * 0.2} ${rulerGuide.bar * 0.15}`} />
+          {/if}
+
+          <!-- Top X-axis metric ruler -->
+          <rect x={view.x} y={view.y} width={view.w} height={rulerGuide.bar} fill="#f4f6f4" fill-opacity="0.94" />
+          <line x1={view.x} y1={view.y + rulerGuide.bar} x2={view.x + view.w} y2={view.y + rulerGuide.bar} stroke="#c8d5d8" stroke-width={rulerGuide.bar * 0.04} />
+          {#each rulerGuide.xTicks as tx (tx)}
+            {#if tx >= view.x + rulerGuide.bar * 1.1 && tx <= view.x + view.w}
+              <line x1={tx} y1={view.y + rulerGuide.bar * 0.62} x2={tx} y2={view.y + rulerGuide.bar} stroke={tx === 0 ? '#20635c' : '#83979f'} stroke-width={rulerGuide.bar * (tx === 0 ? 0.06 : 0.035)} />
+              <text x={tx + rulerGuide.bar * 0.1} y={view.y + rulerGuide.bar * 0.48} font-size={rulerGuide.font} font-weight={tx === 0 ? '700' : '500'} font-family="ui-monospace, monospace" fill={tx === 0 ? '#20635c' : '#536972'}>
+                {tx}
+              </text>
+            {/if}
+          {/each}
+
+          <!-- Left Y-axis metric ruler -->
+          <rect x={view.x} y={view.y + rulerGuide.bar} width={rulerGuide.bar} height={view.h - rulerGuide.bar} fill="#f4f6f4" fill-opacity="0.94" />
+          <line x1={view.x + rulerGuide.bar} y1={view.y} x2={view.x + rulerGuide.bar} y2={view.y + view.h} stroke="#c8d5d8" stroke-width={rulerGuide.bar * 0.04} />
+          {#each rulerGuide.yTicks as ty (ty)}
+            {#if ty >= view.y + rulerGuide.bar * 1.1 && ty <= view.y + view.h}
+              <line x1={view.x + rulerGuide.bar * 0.62} y1={ty} x2={view.x + rulerGuide.bar} y2={ty} stroke={ty === 0 ? '#20635c' : '#83979f'} stroke-width={rulerGuide.bar * (ty === 0 ? 0.06 : 0.035)} />
+              <text
+                x={view.x + rulerGuide.bar * 0.45}
+                y={ty - rulerGuide.bar * 0.1}
+                text-anchor="end"
+                font-size={rulerGuide.font}
+                font-weight={ty === 0 ? '700' : '500'}
+                font-family="ui-monospace, monospace"
+                fill={ty === 0 ? '#20635c' : '#536972'}
+                transform={`rotate(-90 ${(view.x + rulerGuide.bar * 0.45).toFixed(3)} ${(ty - rulerGuide.bar * 0.1).toFixed(3)})`}
+              >
+                {ty}
+              </text>
+            {/if}
+          {/each}
+
+          <!-- Live cursor coordinate badges on X & Y rulers -->
+          {#if cursorM}
+            <g>
+              <rect x={cursorM[0] - rulerGuide.bar * 0.9} y={view.y + rulerGuide.bar * 0.08} width={rulerGuide.bar * 1.8} height={rulerGuide.bar * 0.84} rx={rulerGuide.bar * 0.18} fill="#20635c" />
+              <text x={cursorM[0]} y={view.y + rulerGuide.bar * 0.52} text-anchor="middle" dominant-baseline="middle" font-size={rulerGuide.font * 0.92} font-weight="700" font-family="ui-monospace, monospace" fill="#ffffff">
+                {cursorM[0].toFixed(1)}
+              </text>
+              <rect x={view.x + rulerGuide.bar * 0.08} y={cursorM[1] - rulerGuide.bar * 0.42} width={rulerGuide.bar * 0.84} height={rulerGuide.bar * 0.84} rx={rulerGuide.bar * 0.16} fill="#20635c" />
+              <text x={view.x + rulerGuide.bar * 0.5} y={cursorM[1] + rulerGuide.bar * 0.02} text-anchor="middle" dominant-baseline="middle" font-size={rulerGuide.font * 0.78} font-weight="700" font-family="ui-monospace, monospace" fill="#ffffff">
+                {cursorM[1].toFixed(1)}
+              </text>
+            </g>
+          {/if}
+
+          <!-- Corner X/Y axis label box -->
+          <rect x={view.x} y={view.y} width={rulerGuide.bar} height={rulerGuide.bar} fill="#e6eeed" stroke="#c8d5d8" stroke-width={rulerGuide.bar * 0.04} />
+          <text x={view.x + rulerGuide.bar * 0.5} y={view.y + rulerGuide.bar * 0.54} text-anchor="middle" dominant-baseline="middle" font-size={rulerGuide.font * 0.78} font-weight="700" font-family="ui-monospace, monospace" fill="#20635c">
+            X/Y
+          </text>
+        </g>
       </svg>
 
       <div class="fp-canvas-hud-bl">
         {#if cursorM}
-          <span class="mono">{cursorM[0].toFixed(2)} m, {cursorM[1].toFixed(2)} m</span>
+          <span class="mono">X {cursorM[0].toFixed(2)} m · Y {cursorM[1].toFixed(2)} m</span>
         {/if}
         <span class="muted">· Wheel to zoom · Drag background to pan</span>
       </div>
