@@ -1,15 +1,57 @@
 """Shared metric digital floor plan (siteplan.v1) validation and SQLite storage."""
 import json
 import math
+import os
+import threading
+import time
 import unicodedata
 from typing import Literal
+from urllib.parse import quote
 
+import httpx
 from pydantic import BaseModel, Field
 
 from . import store
 
 PLAN_ID = "default"
 Point2D = tuple[float, float]
+SYNC_TTL_SECONDS = 30.0
+
+_sync_lock = threading.Lock()
+_sync_state: dict[str, object] = {
+    "url": "",
+    "etag": None,
+    "plan_id": None,
+    "revision": None,
+    "last_check": 0.0,
+}
+
+
+def reset_sync_cache() -> None:
+    with _sync_lock:
+        _sync_state.update({"url": "", "etag": None, "plan_id": None, "revision": None, "last_check": 0.0})
+
+
+def upstream_url() -> str:
+    raw = os.environ.get("HOMENET_SITEPLAN_URL", "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if "/api/v1/" in raw:
+        return raw
+    return f"{raw}/api/v1/plan"
+
+
+def upstream_configured() -> bool:
+    return bool(upstream_url())
+
+
+def editor_url(plan_id: str | None = None) -> str | None:
+    public = os.environ.get("HOMENET_SITEPLAN_PUBLIC_URL", "").strip().rstrip("/")
+    if not public:
+        return None
+    if plan_id:
+        return f"{public}/?plan={quote(plan_id)}"
+    return public
 
 
 def validate_segment(segment: str) -> str:
@@ -153,6 +195,12 @@ class FloorPlanSnapshot(BaseModel):
     placements: list[DevicePlacement] = Field(default_factory=list)
     updated_at: str | None = None
     updated_by: str | None = None
+    plan_id: str | None = None
+    revision: int | None = None
+    editor_url: str | None = None
+    managed_externally: bool = False
+    stale: bool = False
+    sync_error: str | None = None
 
 
 def validate_plan(plan: SitePlan) -> SitePlan:
@@ -357,3 +405,99 @@ def delete_placement(db, record_id: str, actor: str) -> bool:
     db.execute("DELETE FROM device_placements WHERE record_id=?", (record_id,))
     store.audit(db, actor, "unplace-device", record_id, _placement_from_row(previous).model_dump_json(), None)
     return True
+
+
+def sync_from_upstream(db, *, force: bool = False, client: httpx.Client | None = None) -> tuple[bool, str | None]:
+    """Pulls the latest floor plan from HOMENET_SITEPLAN_URL into local SQLite cache.
+
+    Returns (stale, error_message). Never raises on network failure so homenet continues
+    serving its cached SQLite copy if the central siteplan service is temporarily down.
+    """
+    endpoint = upstream_url()
+    if not endpoint:
+        return False, None
+
+    token = os.environ.get("HOMENET_SITEPLAN_TOKEN", "").strip()
+    now_mono = time.monotonic()
+
+    with _sync_lock:
+        if _sync_state["url"] != endpoint:
+            _sync_state.update({"url": endpoint, "etag": None, "plan_id": None, "revision": None, "last_check": 0.0})
+
+        cached_plan, _, _ = get_floorplan(db)
+        if not force and cached_plan is not None and (now_mono - float(_sync_state["last_check"])) < SYNC_TTL_SECONDS:
+            return False, None
+
+        headers: dict[str, str] = {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if cached_plan is not None and _sync_state["etag"]:
+            headers["If-None-Match"] = str(_sync_state["etag"])
+
+        own_client = client is None
+        http = client or httpx.Client(timeout=8.0)
+        try:
+            resp = http.get(endpoint, headers=headers)
+        except Exception as exc:
+            return True, str(exc)
+        finally:
+            if own_client:
+                http.close()
+
+        if resp.status_code == 304:
+            _sync_state["last_check"] = time.monotonic()
+            return False, None
+        if resp.status_code != 200:
+            return True, f"Upstream returned HTTP {resp.status_code}"
+
+        try:
+            body = resp.json()
+            if isinstance(body, dict) and "plan" in body:
+                raw_plan = body.get("plan")
+                plan_id = body.get("plan_id") or body.get("id")
+                revision = body.get("revision")
+            else:
+                raw_plan = body
+                plan_id = None
+                revision = None
+
+            _sync_state["etag"] = resp.headers.get("etag")
+            _sync_state["plan_id"] = plan_id
+            _sync_state["revision"] = revision
+            _sync_state["last_check"] = time.monotonic()
+
+            if raw_plan is None:
+                return False, None
+
+            parsed = validate_plan(SitePlan.model_validate(raw_plan))
+        except Exception as exc:
+            return True, f"Invalid siteplan from upstream: {exc}"
+
+        encoded = parsed.model_dump_json()
+        prev_row = db.execute("SELECT payload FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()
+        if not prev_row or prev_row["payload"] != encoded:
+            save_floorplan(db, parsed, "siteplan-sync")
+        return False, None
+
+
+def snapshot(db, *, force_sync: bool = False, client: httpx.Client | None = None) -> FloorPlanSnapshot:
+    managed = upstream_configured()
+    stale = False
+    sync_error = None
+    if managed:
+        stale, sync_error = sync_from_upstream(db, force=force_sync, client=client)
+    plan, updated_at, updated_by = get_floorplan(db)
+    plan_id = _sync_state["plan_id"] if managed and isinstance(_sync_state["plan_id"], str) else None
+    revision = _sync_state["revision"] if managed and isinstance(_sync_state["revision"], int) else None
+    return FloorPlanSnapshot(
+        plan=plan,
+        placements=list_placements(db),
+        updated_at=updated_at,
+        updated_by=updated_by,
+        plan_id=plan_id,
+        revision=revision,
+        editor_url=editor_url(plan_id) if managed else None,
+        managed_externally=managed,
+        stale=stale,
+        sync_error=sync_error,
+    )

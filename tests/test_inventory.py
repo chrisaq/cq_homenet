@@ -1005,3 +1005,69 @@ def test_floorplan_validation_and_colocated_placements(client):
     assert after_del["placements"] == []
 
 
+def test_floorplan_upstream_sync_and_fallback(client, monkeypatch):
+    from homenet import floorplan as fp_mod
+
+    fp_mod.reset_sync_cache()
+    monkeypatch.setenv("HOMENET_SITEPLAN_URL", "http://siteplan.test")
+    monkeypatch.setenv("HOMENET_SITEPLAN_PUBLIC_URL", "https://siteplan.k8s.int.kotelett.no")
+    monkeypatch.setenv("HOMENET_SITEPLAN_TOKEN", "read-tok")
+
+    state = {"down": False, "hits": 0, "etag": '"home:4"'}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("Authorization") == "Bearer read-tok"
+        assert str(request.url) == "http://siteplan.test/api/v1/plan"
+        if state["down"]:
+            raise httpx.ConnectError("upstream offline")
+        state["hits"] += 1
+        if request.headers.get("If-None-Match") == state["etag"]:
+            return httpx.Response(304)
+        return httpx.Response(
+            200,
+            headers={"ETag": state["etag"]},
+            json={
+                "id": "home",
+                "name": "Home",
+                "revision": 4,
+                "updated_at": "2026-12-03T12:00:00Z",
+                "plan": _sample_siteplan(),
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    orig_client = httpx.Client
+    monkeypatch.setattr(fp_mod.httpx, "Client", lambda **kw: orig_client(transport=transport, **kw))
+
+    assert login(client).status_code == 200
+
+    res = client.get("/api/v1/floorplan")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["managed_externally"] is True
+    assert body["plan_id"] == "home"
+    assert body["revision"] == 4
+    assert body["editor_url"] == "https://siteplan.k8s.int.kotelett.no/?plan=home"
+    assert body["plan"]["name"] == "Test Property"
+    assert state["hits"] == 1
+
+    # Forced sync sends If-None-Match and receives 304 without rewriting plan
+    sync_res = client.post("/api/v1/floorplan/sync", headers=HEADERS)
+    assert sync_res.status_code == 200, sync_res.text
+    assert state["hits"] == 2
+
+    # When upstream is down, GET still serves cached SQLite copy with stale=True
+    state["down"] = True
+    fp_mod._sync_state["last_check"] = 0.0
+    fallback = client.get("/api/v1/floorplan")
+    assert fallback.status_code == 200
+    fb = fallback.json()
+    assert fb["stale"] is True
+    assert fb["plan"]["name"] == "Test Property"
+
+    # Explicit POST /sync returns 502 while upstream is down
+    assert client.post("/api/v1/floorplan/sync", headers=HEADERS).status_code == 502
+    fp_mod.reset_sync_cache()
+
+
+

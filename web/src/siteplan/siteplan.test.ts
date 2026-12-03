@@ -70,7 +70,7 @@ describe('siteplan schema & validation', () => {
     assert.deepEqual(validateSitePlan(plan), []);
     assert.equal(polygonAreaM2(effectiveLevelFootprint(floor2, house)!), 45);
     const svg = exportSitePlanSvg(plan, [], { levelId: floor2.id });
-    assert.ok(svg.includes('stroke-dasharray="0.22 0.14"'));
+    assert.ok(svg.includes('url(#exp-roof-hatch)'));
 
     floor2.footprint = [[0, 0], [5, 0], [5, 0]];
     assert.ok(validateSitePlan(plan).some(e => e.includes('custom footprint')));

@@ -342,14 +342,17 @@ def detail(identifier: str) -> Entry:
 
 @app.get("/api/v1/floorplan", dependencies=[Depends(identity)])
 def get_floorplan_view() -> floorplan.FloorPlanSnapshot:
-    with store.connect() as db:
-        plan, updated_at, updated_by = floorplan.get_floorplan(db)
-        return floorplan.FloorPlanSnapshot(
-            plan=plan,
-            placements=floorplan.list_placements(db),
-            updated_at=updated_at,
-            updated_by=updated_by,
-        )
+    with store.connect(write=floorplan.upstream_configured()) as db:
+        return floorplan.snapshot(db)
+
+
+@app.post("/api/v1/floorplan/sync")
+def sync_floorplan_view(_user: Identity = Depends(admin)) -> floorplan.FloorPlanSnapshot:
+    with store.connect(write=True) as db:
+        snap = floorplan.snapshot(db, force_sync=True)
+    if snap.stale and snap.sync_error:
+        raise HTTPException(502, f"SitePlan sync failed: {snap.sync_error}")
+    return snap
 
 
 @app.put("/api/v1/floorplan")

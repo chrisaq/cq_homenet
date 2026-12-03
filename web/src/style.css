@@ -386,7 +386,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
   color: #1c5a53; background: #e3f3f0; padding: 4px 10px; border-radius: 999px;
 }
 .fp-empty-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 8px; }
-.fp-file-btn { display: inline-flex; align-items: center; cursor: pointer; }
+.fp-file-btn { display: inline-flex; align-items: center; cursor: pointer; text-decoration: none; }
 
 .fp-shell, .fp-editor-shell { display: flex; flex-direction: column; overflow: visible; }
 .fp-toolbar, .fp-editor-topbar {

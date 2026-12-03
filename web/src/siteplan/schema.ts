@@ -119,6 +119,12 @@ export type FloorPlanSnapshot = {
   placements: DevicePlacement[];
   updated_at: string | null;
   updated_by: string | null;
+  plan_id?: string | null;
+  revision?: number | null;
+  editor_url?: string | null;
+  managed_externally?: boolean;
+  stale?: boolean;
+  sync_error?: string | null;
 };
 
 export type PlacedItem = {

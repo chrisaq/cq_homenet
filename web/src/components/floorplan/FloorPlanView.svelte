@@ -12,13 +12,12 @@
     effectiveLevelFootprint, floorLabel, resolveZonePaths, validateSitePlan,
   } from '../../siteplan/schema.ts';
   import {
-    buildingBounds, clusterPlacedItems, distanceM, formatLengthM,
-    localToSite, pointInPolygon, polygonAreaM2, polygonCentroid, resolveOverlappingZones,
+    buildingBounds, clusterPlacedItems,
+    localToSite, pointInPolygon, polygonCentroid, resolveOverlappingZones,
     siteToLocal, type PlacementCluster,
   } from '../../siteplan/geometry.ts';
   import {
-    decomposeWall, exportSitePlanSvg, pinColor, polygonPointsAttr,
-    wallColor, ZONE_STYLES,
+    exportSitePlanSvg, pinColor, renderArchitecturalBaseSvg, renderArchitecturalDefs,
   } from '../../siteplan/svg.ts';
   import FloorPlanEditor from './FloorPlanEditor.svelte';
   import PlacementModal from './PlacementModal.svelte';
@@ -49,9 +48,12 @@
 
   const plan = $derived(floorplan?.plan ?? null);
   const placements = $derived(floorplan?.placements ?? []);
+  const managedExternally = $derived(Boolean(floorplan?.managed_externally));
 
   // View state
   let editMode = $state(false);
+  let syncing = $state(false);
+  let roleFilter = $state<string>('all');
   let scope = $state<string>('overview'); // 'overview' | building.id
   let activeOrdinal = $state<number>(0);
   let activeLevelId = $state<string | null>(null);
@@ -309,6 +311,7 @@
       }
       return;
     }
+    if ((event.target as Element | null)?.closest('[data-open-building]')) return;
     panState = { startClient: [event.clientX, event.clientY], startView: { x: view.x, y: view.y }, moved: false };
     (event.currentTarget as Element).setPointerCapture(event.pointerId);
   }
@@ -369,6 +372,29 @@
     return rec.id;
   }
 
+  const filteredPlacedItems = $derived.by((): PlacedItem[] => {
+    if (roleFilter === 'all') return placedItems;
+    return placedItems.filter(i => {
+      const r = i.role.toLowerCase();
+      if (roleFilter === 'panel') return r === 'panel' || r === 'jack';
+      return r === roleFilter;
+    });
+  });
+
+  const baseSvg = $derived.by(() => {
+    if (!plan) return '';
+    return renderArchitecturalBaseSvg(plan, {
+      scope,
+      ordinal: activeOrdinal,
+      levelId: scope === 'overview' ? null : currentLevel?.id ?? null,
+      showDimensions,
+      showZones,
+      showOnionSkin,
+      highlightedZoneId,
+      defsPrefix: 'hn',
+    });
+  });
+
   const cableOverlay = $derived.by((): CableOverlayEdge[] => {
     if (!plan || !showCables) return [];
     const seen = new Set<string>();
@@ -386,7 +412,7 @@
       return bld ? localToSite([item.x_m, item.y_m], bld) : null;
     };
 
-    const placedById = new Map(placedItems.map(i => [i.id, i]));
+    const placedById = new Map(filteredPlacedItems.map(i => [i.id, i]));
 
     for (const link of links) {
       if (!['cable', 'lldp', 'uplink'].includes(link.relation)) continue;
@@ -418,13 +444,13 @@
     if (!plan) return [];
     if (scope !== 'overview') {
       if (!currentLevel) return [];
-      const levelItems = placedItems.filter(i => i.level_id === currentLevel.id);
+      const levelItems = filteredPlacedItems.filter(i => i.level_id === currentLevel.id);
       return clusterPlacedItems(levelItems, 0.42).map(c => ({ cluster: c, displayPos: [c.x_m, c.y_m] }));
     }
     // Property overview: outdoor clusters + each building's active-ordinal clusters transformed to site coords
     const result: Array<{ cluster: PlacementCluster; displayPos: Point2D }> = [];
     if (outdoorLevel) {
-      const outItems = placedItems.filter(i => i.level_id === outdoorLevel.id);
+      const outItems = filteredPlacedItems.filter(i => i.level_id === outdoorLevel.id);
       for (const c of clusterPlacedItems(outItems, 0.55)) {
         result.push({ cluster: c, displayPos: [c.x_m, c.y_m] });
       }
@@ -432,7 +458,7 @@
     for (const bld of plan.buildings) {
       const lvl = buildingActiveLevel(bld);
       if (!lvl) continue;
-      const bItems = placedItems.filter(i => i.level_id === lvl.id);
+      const bItems = filteredPlacedItems.filter(i => i.level_id === lvl.id);
       for (const c of clusterPlacedItems(bItems, 0.45)) {
         result.push({ cluster: c, displayPos: localToSite([c.x_m, c.y_m], bld) });
       }
@@ -607,221 +633,36 @@
     }
   }
 
+  async function handleSyncPlan() {
+    syncing = true;
+    try {
+      await onRun(async () => {
+        await api('/floorplan/sync', 'POST');
+        await onReloadAll();
+        onNotice('Synced floor plan from central SitePlan service.');
+      });
+    } finally {
+      syncing = false;
+    }
+  }
+
+  function handleCanvasClick(event: MouseEvent) {
+    if (pickSpotMode) return;
+    const openEl = (event.target as Element | null)?.closest('[data-open-building]');
+    if (openEl) {
+      const bid = openEl.getAttribute('data-open-building');
+      if (bid) {
+        scope = bid;
+        activeCluster = null;
+      }
+    }
+  }
+
   function buildingActiveLevel(bld: Building): Level | undefined {
     if (!plan) return undefined;
     return plan.levels.find(l => l.building_id === bld.id && l.ordinal === activeOrdinal);
   }
-
-  function buildingMissingFloorSummary(bld: Building): string {
-    if (!plan) return 'No floor';
-    const bLevels = plan.levels
-      .filter(l => l.building_id === bld.id)
-      .sort((a, b) => a.ordinal - b.ordinal);
-    if (!bLevels.length) return 'No floors';
-    if (bLevels.length === 1) return `${floorLabel(bLevels[0].ordinal)} only`;
-    return `${floorLabel(bLevels[0].ordinal)}–${floorLabel(bLevels[bLevels.length - 1].ordinal)}`;
-  }
 </script>
-
-{#snippet renderLevelGeometry(lvl: Level, ghost: boolean, showDims: boolean, boundsCenter: Point2D | null)}
-  {#if plan}
-    {@const zones = plan.zones.filter(z => z.level_id === lvl.id)}
-    {@const walls = plan.walls.filter(w => w.level_id === lvl.id)}
-    {@const fixtures = plan.fixtures.filter(f => f.level_id === lvl.id)}
-    {@const baseZones = zones.filter(z => !z.parent_id && z.kind !== 'custom' && z.kind !== 'outdoor')}
-    {@const overlayZones = zones.filter(z => !z.parent_id && (z.kind === 'custom' || z.kind === 'outdoor'))}
-    {@const nestedZones = zones.filter(z => Boolean(z.parent_id))}
-    <g opacity={ghost ? 0.16 : 1} pointer-events={ghost ? 'none' : undefined}>
-      {#if showZones}
-        {#each [...baseZones, ...nestedZones, ...overlayZones] as zone (zone.id)}
-          {@const st = ZONE_STYLES[zone.kind] ?? ZONE_STYLES.custom}
-          {@const isNested = Boolean(zone.parent_id)}
-          {@const isOverlay = !isNested && (zone.kind === 'custom' || zone.kind === 'outdoor')}
-          {@const isHi = !ghost && highlightedZoneId === zone.id}
-          {@const c = polygonCentroid(zone.polygon)}
-          {@const area = polygonAreaM2(zone.polygon)}
-          {@const minY = Math.min(...zone.polygon.map(p => p[1]))}
-          {@const maxY = Math.max(...zone.polygon.map(p => p[1]))}
-          {@const minX = Math.min(...zone.polygon.map(p => p[0]))}
-          {@const labelY = isOverlay ? minY + 0.42 : isNested ? minY + 0.24 : (area >= 3 ? c[1] - 0.14 : c[1])}
-          {@const labelX = isOverlay ? minX + 0.35 : c[0]}
-          <g class="fp-zone-g">
-            <polygon
-              points={polygonPointsAttr(zone.polygon)}
-              fill={zone.color || st.fill}
-              fill-opacity={isOverlay ? 0.18 : isNested ? 0.52 : 0.92}
-              stroke={isHi ? '#20635c' : st.stroke}
-              stroke-width={isHi ? 0.11 : (isOverlay ? 0.065 : isNested ? 0.048 : 0.038)}
-              stroke-dasharray={isNested || isOverlay || st.dash ? (st.dash ?? '0.14 0.09') : undefined}
-            />
-            {#if !ghost}
-              {#if isOverlay}
-                <text
-                  x={labelX}
-                  y={labelY}
-                  text-anchor="start"
-                  dominant-baseline="middle"
-                  font-size="0.25"
-                  font-weight="700"
-                  letter-spacing="0.01"
-                  fill={st.label}
-                  paint-order="stroke"
-                  stroke="#ffffff"
-                  stroke-width="0.1"
-                  stroke-linejoin="round"
-                  pointer-events="none"
-                >
-                  {zone.name} · {area.toFixed(0)} m²
-                </text>
-              {:else}
-                <text
-                  x={c[0]}
-                  y={maxY - minY < 1.2 && isNested ? minY - 0.18 : labelY}
-                  text-anchor="middle"
-                  dominant-baseline="middle"
-                  font-size={isNested ? '0.22' : (area >= 8 ? '0.35' : '0.28')}
-                  font-weight="600"
-                  letter-spacing="-0.01"
-                  fill={st.label}
-                  paint-order="stroke"
-                  stroke={zone.color || st.fill}
-                  stroke-width="0.08"
-                  stroke-linejoin="round"
-                  pointer-events="none"
-                >
-                  {zone.name}
-                </text>
-                {#if area >= 3 && !isNested}
-                  <text
-                    x={c[0]}
-                    y={c[1] + 0.24}
-                    text-anchor="middle"
-                    dominant-baseline="middle"
-                    font-size="0.21"
-                    fill={st.label}
-                    opacity="0.74"
-                    pointer-events="none"
-                  >
-                    {area.toFixed(1)} m²
-                  </text>
-                {/if}
-              {/if}
-            {/if}
-          </g>
-        {/each}
-      {/if}
-
-      {#each fixtures as fix (fix.id)}
-        {@const cx = fix.x_m + fix.width_m / 2}
-        {@const cy = fix.y_m + fix.height_m / 2}
-        <g transform={fix.rotation_deg ? `rotate(${fix.rotation_deg} ${cx} ${cy})` : undefined}>
-          {#if fix.kind === 'tree'}
-            {@const r = Math.min(fix.width_m, fix.height_m) / 2}
-            <circle cx={cx + 0.12} cy={cy + 0.14} r={r} fill="#263b2a" fill-opacity="0.08" />
-            <circle cx={cx} cy={cy} r={r} fill="#c4dbb4" fill-opacity="0.76" stroke="#7ca269" stroke-width="0.05" />
-            <circle cx={cx - r * 0.18} cy={cy - r * 0.16} r={r * 0.56} fill="#d7e8ca" fill-opacity="0.55" />
-            <circle cx={cx} cy={cy} r={r * 0.14} fill="#6d5640" />
-          {:else if fix.kind === 'stairs'}
-            {@const treads = Math.max(4, Math.round(fix.height_m / 0.28))}
-            <rect x={fix.x_m} y={fix.y_m} width={fix.width_m} height={fix.height_m} rx="0.05" fill="#f5f1e8" stroke="#7a8c94" stroke-width="0.05" />
-            {#each Array.from({ length: treads - 1 }, (_, i) => i + 1) as step}
-              {@const y = fix.y_m + (fix.height_m * step) / treads}
-              <line x1={fix.x_m} y1={y} x2={fix.x_m + fix.width_m} y2={y} stroke="#9aa8ae" stroke-width="0.032" />
-            {/each}
-            <line x1={cx} y1={fix.y_m + fix.height_m * 0.8} x2={cx} y2={fix.y_m + fix.height_m * 0.2} stroke="#5a6e77" stroke-width="0.045" />
-            <polyline points={`${cx - 0.16},${fix.y_m + fix.height_m * 0.34} ${cx},${fix.y_m + fix.height_m * 0.18} ${cx + 0.16},${fix.y_m + fix.height_m * 0.34}`} fill="none" stroke="#5a6e77" stroke-width="0.045" />
-            {#if !ghost && fix.label}
-              <rect x={cx - 0.52} y={cy - 0.18} width="1.04" height="0.36" rx="0.1" fill="#ffffff" fill-opacity="0.88" stroke="#c3d0d5" stroke-width="0.025" />
-              <text x={cx} y={cy + 0.01} text-anchor="middle" dominant-baseline="middle" font-size="0.21" font-weight="700" fill="#324a54">{fix.label}</text>
-            {/if}
-          {:else}
-            {@const isTech = fix.kind === 'rack' || fix.kind === 'panel'}
-            <rect
-              x={fix.x_m} y={fix.y_m} width={fix.width_m} height={fix.height_m} rx="0.07"
-              fill={isTech ? '#d6e6ea' : '#e9e0d3'}
-              stroke={isTech ? '#4c7b8a' : '#ad9d86'}
-              stroke-width="0.045"
-            />
-            {#if isTech}
-              <line x1={fix.x_m + 0.1} y1={fix.y_m + fix.height_m * 0.3} x2={fix.x_m + fix.width_m - 0.1} y2={fix.y_m + fix.height_m * 0.3} stroke="#7aa3b0" stroke-width="0.025" />
-              <line x1={fix.x_m + 0.1} y1={fix.y_m + fix.height_m * 0.7} x2={fix.x_m + fix.width_m - 0.1} y2={fix.y_m + fix.height_m * 0.7} stroke="#7aa3b0" stroke-width="0.025" />
-            {/if}
-            {#if !ghost && fix.label}
-              <text x={cx} y={cy} text-anchor="middle" dominant-baseline="middle" font-size="0.21" font-weight="600" fill={isTech ? '#234a57' : '#594b39'} pointer-events="none">{fix.label}</text>
-            {/if}
-          {/if}
-        </g>
-      {/each}
-
-      {#each walls as wall (wall.id)}
-        {@const geom = decomposeWall(wall)}
-        {@const stroke = wallColor(wall.kind)}
-        {@const len = distanceM(wall.a, wall.b)}
-        <g>
-          {#each geom.segments as seg}
-            <line
-              x1={seg.a[0]} y1={seg.a[1]} x2={seg.b[0]} y2={seg.b[1]}
-              {stroke}
-              stroke-width={wall.thickness_m}
-              stroke-linecap="square"
-              stroke-dasharray={wall.kind === 'fence' ? '0.26 0.15' : undefined}
-            />
-          {/each}
-          {#each geom.openings as op (op.opening.id)}
-            {#if op.opening.kind === 'window'}
-              {@const half = op.thickness * 0.48}
-              <line x1={op.p1[0]} y1={op.p1[1]} x2={op.p2[0]} y2={op.p2[1]} stroke="#ffffff" stroke-width={op.thickness * 0.92} />
-              <line x1={op.p1[0]} y1={op.p1[1]} x2={op.p2[0]} y2={op.p2[1]} stroke="#5e96a8" stroke-width={Math.max(0.04, op.thickness * 0.25)} />
-              <line x1={op.p1[0] - op.nx * half} y1={op.p1[1] - op.ny * half} x2={op.p1[0] + op.nx * half} y2={op.p1[1] + op.ny * half} stroke={stroke} stroke-width="0.04" />
-              <line x1={op.p2[0] - op.nx * half} y1={op.p2[1] - op.ny * half} x2={op.p2[0] + op.nx * half} y2={op.p2[1] + op.ny * half} stroke={stroke} stroke-width="0.04" />
-            {:else if op.opening.kind === 'door' && op.doorArcPath && op.doorLeafEnd}
-              {@const hinge = op.opening.swing.endsWith('right') ? op.p2 : op.p1}
-              <path d={op.doorArcPath} fill="none" stroke="#8aa0a8" stroke-width="0.032" stroke-dasharray="0.09 0.07" />
-              <line x1={hinge[0]} y1={hinge[1]} x2={op.doorLeafEnd[0]} y2={op.doorLeafEnd[1]} stroke="#634f3d" stroke-width="0.068" stroke-linecap="round" />
-            {:else}
-              <line x1={op.p1[0]} y1={op.p1[1]} x2={op.p2[0]} y2={op.p2[1]} stroke="#a1b4ba" stroke-width="0.045" stroke-dasharray="0.12 0.1" />
-            {/if}
-          {/each}
-
-          {#if showDims && !ghost && (wall.kind === 'exterior' || (scope !== 'overview' && len >= 2.6))}
-            {@const mx = (wall.a[0] + wall.b[0]) / 2}
-            {@const my = (wall.a[1] + wall.b[1]) / 2}
-            {@const ux = (wall.b[0] - wall.a[0]) / len}
-            {@const uy = (wall.b[1] - wall.a[1]) / len}
-            {@const nx = -uy}
-            {@const ny = ux}
-            {@const outwardSign = (wall.kind === 'exterior' && boundsCenter)
-              ? ((mx - boundsCenter[0]) * nx + (my - boundsCenter[1]) * ny >= 0 ? 1 : -1)
-              : 1}
-            {@const off = (wall.kind === 'exterior' ? 0.56 : 0.28) * outwardSign}
-            {@const tx = mx + nx * off}
-            {@const ty = my + ny * off}
-            {@const isVert = Math.abs(uy) > Math.abs(ux)}
-            <g pointer-events="none">
-              <text
-                x={tx}
-                y={ty}
-                text-anchor="middle"
-                dominant-baseline="middle"
-                transform={isVert ? `rotate(-90 ${tx.toFixed(3)} ${ty.toFixed(3)})` : undefined}
-                font-size={wall.kind === 'exterior' ? '0.28' : '0.21'}
-                font-weight={wall.kind === 'exterior' ? '600' : '500'}
-                font-family="ui-monospace, monospace"
-                fill={wall.kind === 'exterior' ? '#36505a' : '#657d87'}
-                paint-order="stroke"
-                stroke="#f9f9f5"
-                stroke-width="0.11"
-                stroke-linejoin="round"
-              >
-                {formatLengthM(len)}
-              </text>
-            </g>
-          {/if}
-        </g>
-      {/each}
-    </g>
-  {/if}
-{/snippet}
 
 {#snippet renderTreeNodes(nodes: LocationTreeNode[], depth: number)}
   {#each nodes as node (node.dotted)}
@@ -866,7 +707,7 @@
               class:active={highlightedRecordId === itemId}
               onclick={() => { if (p) focusPlacement(p); }}
             >
-              <span class="fp-dot-sm" style={`background:${pinColor(placedItems.find(i => i.id === itemId) ?? { id: itemId, label: '', kind: 'device', role: 'device', status: 'unknown', level_id: '', x_m: 0, y_m: 0, z_m: null, mount: null, location_path: '', location_segments: [] })}`}></span>
+              <span class="fp-dot-sm" style={`background:${pinColor(placedItems.find(i => i.id === itemId) ?? { kind: 'device', role: 'device' })}`}></span>
               <span>{rec?.name ?? itemId}</span>
               {#if p?.z_m !== null && p?.z_m !== undefined}<span class="muted">{p.z_m.toFixed(1)}m</span>{/if}
             </button>
@@ -892,16 +733,27 @@
       </p>
       {#if viewer.role === 'admin'}
         <div class="fp-empty-actions">
-          <button type="button" class="primary" onclick={() => initializePlan('sample')}>
-            Load sample House + Garage + Garden
-          </button>
-          <button type="button" class="light" onclick={() => initializePlan('blank')}>
-            Start blank property lot
-          </button>
-          <label class="light fp-file-btn">
-            Import siteplan.v1.json
-            <input type="file" accept="application/json,.json" onchange={handleImportJson} hidden />
-          </label>
+          {#if managedExternally}
+            <button type="button" class="primary" disabled={syncing} onclick={handleSyncPlan}>
+              {syncing ? 'Syncing…' : 'Sync from SitePlan Studio'}
+            </button>
+            {#if floorplan?.editor_url}
+              <a class="light fp-file-btn" href={floorplan.editor_url} target="_blank" rel="noopener noreferrer">
+                Open SitePlan Studio ↗
+              </a>
+            {/if}
+          {:else}
+            <button type="button" class="primary" onclick={() => initializePlan('sample')}>
+              Load sample House + Garage + Garden
+            </button>
+            <button type="button" class="light" onclick={() => initializePlan('blank')}>
+              Start blank property lot
+            </button>
+            <label class="light fp-file-btn">
+              Import siteplan.v1.json
+              <input type="file" accept="application/json,.json" onchange={handleImportJson} hidden />
+            </label>
+          {/if}
         </div>
       {:else}
         <p class="muted">Sign in as an administrator to create or import the property floor plan.</p>
@@ -1010,6 +862,26 @@
           {/if}
         </div>
 
+        <div class="pill-group" aria-label="Filter device role">
+          {#each [
+            ['all', 'All'],
+            ['router', 'Routers'],
+            ['switch', 'Switches'],
+            ['ap', 'APs'],
+            ['panel', 'Panels'],
+            ['host', 'Hosts'],
+          ] as [roleId, roleLabel] (roleId)}
+            <button
+              type="button"
+              class="pill"
+              class:active={roleFilter === roleId}
+              onclick={() => { roleFilter = roleId; activeCluster = null; }}
+            >
+              {roleLabel}
+            </button>
+          {/each}
+        </div>
+
         <label class="fp-toggle"><input type="checkbox" bind:checked={showDimensions} /> Dimensions</label>
         <label class="fp-toggle"><input type="checkbox" bind:checked={showZones} /> Zones</label>
         <label class="fp-toggle"><input type="checkbox" bind:checked={showCables} /> Cables</label>
@@ -1031,21 +903,38 @@
           >
             {pickSpotMode ? 'Cancel placing' : '+ Place device'}
           </button>
-          <button type="button" class="light fp-btn-sm" onclick={() => { editMode = true; pickSpotMode = false; }}>
-            Edit plan
-          </button>
-          <label class="light fp-btn-sm fp-file-btn">
-            Import JSON
-            <input type="file" accept="application/json,.json" onchange={handleImportJson} hidden />
-          </label>
-          <button type="button" class="danger fp-btn-sm" onclick={() => { confirmDeletePlan = true; }}>
-            Delete plan
-          </button>
+          {#if managedExternally}
+            <button type="button" class="light fp-btn-sm" disabled={syncing} onclick={handleSyncPlan}>
+              {syncing ? 'Syncing…' : 'Sync map'}
+            </button>
+            {#if floorplan?.editor_url}
+              <a class="light fp-btn-sm fp-file-btn" href={floorplan.editor_url} target="_blank" rel="noopener noreferrer">
+                Edit map ↗
+              </a>
+            {/if}
+          {:else}
+            <button type="button" class="light fp-btn-sm" onclick={() => { editMode = true; pickSpotMode = false; }}>
+              Edit plan
+            </button>
+            <label class="light fp-btn-sm fp-file-btn">
+              Import JSON
+              <input type="file" accept="application/json,.json" onchange={handleImportJson} hidden />
+            </label>
+            <button type="button" class="danger fp-btn-sm" onclick={() => { confirmDeletePlan = true; }}>
+              Delete plan
+            </button>
+          {/if}
         {/if}
         <button type="button" class="light fp-btn-sm" onclick={exportJson}>Export JSON</button>
         <button type="button" class="light fp-btn-sm" onclick={exportSvg}>Export SVG</button>
       </div>
     </header>
+
+    {#if floorplan?.stale}
+      <div class="fp-place-banner">
+        Showing cached floor plan (central SitePlan service unreachable: {floorplan.sync_error})
+      </div>
+    {/if}
 
     {#if pickSpotMode}
       <div class="fp-place-banner">
@@ -1060,202 +949,28 @@
     <div class="fp-main-split">
       <!-- Interactive Architectural Canvas -->
       <div class="fp-canvas-stage" bind:this={containerEl}>
-        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
         <svg
           bind:this={svgEl}
           class="fp-svg"
           class:cursor-cross={pickSpotMode}
           viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
           onwheel={handleWheel}
+          onclick={handleCanvasClick}
           onpointerdown={handlePointerDown}
           onpointermove={handlePointerMove}
           onpointerup={handlePointerUp}
-          role="img"
+          role="application"
           aria-label={`${plan.name} architectural floor plan`}
         >
-          <defs>
-            <pattern id="fp-view-grid-sm" width="1" height="1" patternUnits="userSpaceOnUse">
-              <path d="M 1 0 L 0 0 0 1" fill="none" stroke="#e9efee" stroke-width="0.022" />
-            </pattern>
-            <pattern id="fp-view-grid-lg" width="5" height="5" patternUnits="userSpaceOnUse">
-              <rect width="5" height="5" fill="url(#fp-view-grid-sm)" />
-              <path d="M 5 0 L 0 0 0 5" fill="none" stroke="#d9e3e5" stroke-width="0.036" />
-            </pattern>
-            <pattern id="fp-roof-hatch" width="0.7" height="0.7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
-              <rect width="0.7" height="0.7" fill="#e9eff0" />
-              <line x1="0" y1="0" x2="0" y2="0.7" stroke="#cfdadd" stroke-width="0.09" />
-            </pattern>
-            <filter id="fp-building-shadow" x="-10%" y="-10%" width="125%" height="125%">
-              <feDropShadow dx="0.22" dy="0.28" stdDeviation="0.26" flood-color="#19333d" flood-opacity="0.16" />
-            </filter>
-            <filter id="fp-pin-shadow" x="-30%" y="-30%" width="160%" height="160%">
-              <feDropShadow dx="0" dy="0.06" stdDeviation="0.07" flood-color="#14282f" flood-opacity="0.26" />
-            </filter>
-          </defs>
+          <defs>{@html renderArchitecturalDefs('hn')}</defs>
 
           <!-- Architectural paper backdrop -->
           <rect x={view.x - 40} y={view.y - 40} width={view.w + 80} height={view.h + 80} fill="#f9f9f5" />
-          <rect x={-10} y={-10} width={plan.site.width_m + 30} height={plan.site.height_m + 30} fill="url(#fp-view-grid-lg)" />
+          <rect x={-10} y={-10} width={plan.site.width_m + 30} height={plan.site.height_m + 30} fill="url(#hn-grid-lg)" />
 
-          {#if scope === 'overview'}
-            <!-- Lot perimeter -->
-            <rect
-              x="0" y="0" width={plan.site.width_m} height={plan.site.height_m}
-              fill="#f1f5ec" stroke="#9db296" stroke-width="0.09" stroke-dasharray="0.4 0.22"
-            />
-            {#if showDimensions}
-              <text x={plan.site.width_m / 2} y="-0.65" text-anchor="middle" font-size="0.44" font-weight="600" font-family="ui-monospace, monospace" fill="#546c5c">
-                {formatLengthM(plan.site.width_m)}
-              </text>
-              <text x="-0.75" y={plan.site.height_m / 2} text-anchor="middle" font-size="0.44" font-weight="600" font-family="ui-monospace, monospace" fill="#546c5c" transform={`rotate(-90 -0.75 ${plan.site.height_m / 2})`}>
-                {formatLengthM(plan.site.height_m)}
-              </text>
-            {/if}
-
-            <!-- Outdoor garden zones, fences, trees -->
-            {#if outdoorLevel}
-              {@render renderLevelGeometry(outdoorLevel, false, false, null)}
-            {/if}
-
-            <!-- All buildings rendered in-place with drop shadow -->
-            {#each plan.buildings as bld (bld.id)}
-              {@const bLvl = buildingActiveLevel(bld)}
-              {@const bounds = buildingBounds(bld)}
-              {@const bCenter: Point2D = [bounds.minX + bounds.width / 2, bounds.minY + bounds.height / 2]}
-              {@const pillLabel = bLvl ? `${bld.name} · ${storyLabel(bLvl.ordinal)}` : `${bld.name} · ${buildingMissingFloorSummary(bld)}`}
-              {@const pillW = Math.max(3.6, pillLabel.length * 0.22 + 0.85)}
-              <g transform={`translate(${bld.origin_m[0]}, ${bld.origin_m[1]}) rotate(${bld.rotation_deg})`}>
-                {#if bLvl}
-                  {@const lvlFp = effectiveLevelFootprint(bLvl, bld) ?? bld.footprint}
-                  {@const lvlCenter = polygonCentroid(lvlFp)}
-                  {#if bLvl.footprint && bLvl.footprint.length >= 3}
-                    <!-- Lower-roof / full-building footprint shown as muted hatch under smaller story -->
-                    <polygon
-                      points={polygonPointsAttr(bld.footprint)}
-                      fill="url(#fp-roof-hatch)"
-                      fill-opacity="0.72"
-                      stroke="#98abb3"
-                      stroke-width="0.06"
-                      stroke-dasharray="0.24 0.14"
-                    />
-                  {/if}
-                  <polygon
-                    points={polygonPointsAttr(lvlFp)}
-                    fill="#ffffff"
-                    stroke="#9eb2ba"
-                    stroke-width="0.06"
-                    filter="url(#fp-building-shadow)"
-                  />
-                  {@render renderLevelGeometry(bLvl, false, showDimensions, lvlCenter)}
-                {:else}
-                  <!-- Architectural roof silhouette clipped to exact polygon footprint -->
-                  {@const roofCenter = polygonCentroid(bld.footprint)}
-                  <g
-                    class="fp-roof-silhouette"
-                    role="button"
-                    tabindex="0"
-                    aria-label={`Open ${bld.name}`}
-                    onclick={() => { scope = bld.id; activeCluster = null; }}
-                    onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { scope = bld.id; activeCluster = null; } }}
-                  >
-                    <polygon
-                      points={polygonPointsAttr(bld.footprint)}
-                      fill="url(#fp-roof-hatch)"
-                      fill-opacity="0.82"
-                      stroke="#92a6ae"
-                      stroke-width="0.08"
-                      stroke-dasharray="0.28 0.16"
-                    />
-                    <text
-                      x={roofCenter[0]}
-                      y={roofCenter[1] - 0.22}
-                      text-anchor="middle"
-                      dominant-baseline="middle"
-                      font-size="0.42"
-                      font-weight="650"
-                      fill="#455d66"
-                      paint-order="stroke"
-                      stroke="#eef3f4"
-                      stroke-width="0.16"
-                    >
-                      {bld.name}
-                    </text>
-                    <text
-                      x={roofCenter[0]}
-                      y={roofCenter[1] + 0.34}
-                      text-anchor="middle"
-                      dominant-baseline="middle"
-                      font-size="0.28"
-                      fill="#5f7680"
-                      paint-order="stroke"
-                      stroke="#eef3f4"
-                      stroke-width="0.14"
-                    >
-                      No {storyLabel(activeOrdinal)} ({buildingMissingFloorSummary(bld)})
-                    </text>
-                  </g>
-                {/if}
-                <!-- Building header pill positioned cleanly above north edge -->
-                <g
-                  class="fp-bld-pill"
-                  role="button"
-                  tabindex="0"
-                  aria-label={`Open ${bld.name}`}
-                  onclick={() => { scope = bld.id; activeCluster = null; }}
-                  onkeydown={e => { if (e.key === 'Enter' || e.key === ' ') { scope = bld.id; activeCluster = null; } }}
-                >
-                  <rect
-                    x={bounds.minX}
-                    y={bounds.minY - 1.32}
-                    width={pillW}
-                    height="0.64"
-                    rx="0.24"
-                    fill={bLvl ? '#14282f' : '#5a7079'}
-                    fill-opacity="0.92"
-                  />
-                  <text
-                    x={bounds.minX + 0.38}
-                    y={bounds.minY - 0.99}
-                    dominant-baseline="middle"
-                    font-size="0.34"
-                    font-weight="700"
-                    fill="#e6faf6"
-                  >
-                    {pillLabel}
-                  </text>
-                </g>
-              </g>
-            {/each}
-          {:else if currentLevel}
-            <!-- Single-building floor view -->
-            {@const curBld = currentLevel.building_id ? buildingById.get(currentLevel.building_id) : undefined}
-            {@const curFp = curBld ? (effectiveLevelFootprint(currentLevel, curBld) ?? curBld.footprint) : null}
-            {@const curCenter: Point2D | null = curFp ? polygonCentroid(curFp) : null}
-            {#if curBld && curFp}
-              {#if currentLevel.footprint && currentLevel.footprint.length >= 3}
-                <!-- Lower-roof / full-building outline beneath a custom-sized story -->
-                <polygon
-                  points={polygonPointsAttr(curBld.footprint)}
-                  fill="url(#fp-roof-hatch)"
-                  fill-opacity="0.72"
-                  stroke="#98abb3"
-                  stroke-width="0.06"
-                  stroke-dasharray="0.24 0.14"
-                />
-              {/if}
-              <polygon
-                points={polygonPointsAttr(curFp)}
-                fill="#ffffff"
-                stroke="#b9c8ce"
-                stroke-width="0.06"
-                filter="url(#fp-building-shadow)"
-              />
-            {/if}
-            {#if showOnionSkin && belowLevel}
-              {@render renderLevelGeometry(belowLevel, true, false, curCenter)}
-            {/if}
-            {@render renderLevelGeometry(currentLevel, false, showDimensions, curCenter)}
-          {/if}
+          <!-- Shared architectural base map (lot, buildings, lower-roof hatches, rooms, fixtures, walls) -->
+          {@html baseSvg}
 
           <!-- Documented cable paths overlay -->
           {#each cableOverlay as edge (edge.id)}
@@ -1301,12 +1016,12 @@
               {#if isStack}
                 <!-- Layered stack ring -->
                 <circle cx={px + r * 0.22} cy={py + r * 0.22} r={r} fill="#18343d" fill-opacity="0.28" />
-                <circle cx={px} cy={py} r={r * 1.15} fill="#14282f" stroke="#ffffff" stroke-width={r * 0.25} filter="url(#fp-pin-shadow)" />
+                <circle cx={px} cy={py} r={r * 1.15} fill="#14282f" stroke="#ffffff" stroke-width={r * 0.25} filter="url(#hn-pin-shadow)" />
                 <text x={px} y={py + 0.02} text-anchor="middle" dominant-baseline="middle" font-size={r * 1.05} font-weight="800" fill="#ffffff">
                   {cluster.items.length}
                 </text>
               {:else}
-                <circle cx={px} cy={py} r={r} fill={color} stroke="#ffffff" stroke-width={r * 0.26} filter="url(#fp-pin-shadow)" />
+                <circle cx={px} cy={py} r={r} fill={color} stroke="#ffffff" stroke-width={r * 0.26} filter="url(#hn-pin-shadow)" />
                 <text x={px} y={py + 0.02} text-anchor="middle" dominant-baseline="middle" font-size={r * 0.92} font-weight="700" fill="#ffffff">
                   {pinGlyph(primary)}
                 </text>
