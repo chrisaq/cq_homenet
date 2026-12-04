@@ -109,6 +109,7 @@
         y_m: p.y_m,
         z_m: p.z_m,
         mount: p.mount,
+        attrs: p.attrs,
         location_path: p.location_path,
         location_segments: p.location_segments,
       };
@@ -591,7 +592,7 @@
     recordId: string,
     body: {
       level_id: string; x_m: number; y_m: number; z_m: number | null;
-      mount: MountKind | null; location_segments: string[];
+      mount: MountKind | null; attrs: Record<string, string>; location_segments: string[];
     },
   ) {
     await api('/placements/' + encodeURIComponent(recordId), 'PUT', body);

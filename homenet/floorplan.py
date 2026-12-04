@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 import threading
 import time
 import unicodedata
@@ -16,6 +17,28 @@ from . import store
 PLAN_ID = "default"
 Point2D = tuple[float, float]
 SYNC_TTL_SECONDS = 30.0
+ATTR_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+
+
+def normalize_attrs(attrs: dict[str, str] | None) -> dict[str, str]:
+    if not attrs:
+        return {}
+    out: dict[str, str] = {}
+    for raw_k, raw_v in attrs.items():
+        if not isinstance(raw_k, str) or not isinstance(raw_v, str):
+            raise ValueError("Placement attributes must be string key/value pairs")
+        k = raw_k.strip()
+        v = raw_v.strip()
+        if not v:
+            continue
+        if not ATTR_KEY_RE.match(k):
+            raise ValueError(f"Invalid placement attribute key {raw_k!r}")
+        if len(v.encode("utf-8")) > 128 or any(unicodedata.category(ch).startswith("C") for ch in v):
+            raise ValueError(f"Invalid placement attribute value for {k!r}")
+        out[k] = v
+    if len(out) > 32:
+        raise ValueError("At most 32 placement attributes are supported")
+    return out
 
 _sync_lock = threading.Lock()
 _sync_state: dict[str, object] = {
@@ -181,6 +204,7 @@ class DevicePlacementInput(BaseModel):
     y_m: float
     z_m: float | None = Field(default=None, ge=-20, le=100)
     mount: MountKind | None = None
+    attrs: dict[str, str] = Field(default_factory=dict)
     location_segments: list[str] = Field(min_length=1, max_length=32)
 
 
@@ -332,6 +356,7 @@ def delete_floorplan(db, actor: str) -> bool:
 
 
 def _placement_from_row(row) -> DevicePlacement:
+    raw_attrs = row["attrs"] if "attrs" in row.keys() and row["attrs"] else "{}"
     return DevicePlacement(
         record_id=row["record_id"],
         level_id=row["level_id"],
@@ -339,6 +364,7 @@ def _placement_from_row(row) -> DevicePlacement:
         y_m=row["y_m"],
         z_m=row["z_m"],
         mount=row["mount"],
+        attrs=json.loads(raw_attrs),
         location_path=row["location_path"],
         location_segments=json.loads(row["location_segments"]),
         updated_at=row["updated_at"],
@@ -361,6 +387,7 @@ def placements_by_record(db) -> dict[str, dict]:
 
 def set_placement(db, record_id: str, payload: DevicePlacementInput, actor: str) -> DevicePlacement:
     segments = validate_segments(payload.location_segments)
+    attrs = normalize_attrs(payload.attrs)
     plan, _, _ = get_floorplan(db)
     if plan and not any(lvl.id == payload.level_id for lvl in plan.levels):
         raise ValueError(f"Unknown floor plan level {payload.level_id}")
@@ -373,14 +400,14 @@ def set_placement(db, record_id: str, payload: DevicePlacementInput, actor: str)
     previous = db.execute("SELECT * FROM device_placements WHERE record_id=?", (record_id,)).fetchone()
     db.execute(
         """INSERT INTO device_placements
-        (record_id, level_id, x_m, y_m, z_m, mount, location_path, location_segments, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (record_id, level_id, x_m, y_m, z_m, mount, attrs, location_path, location_segments, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(record_id) DO UPDATE SET
         level_id=excluded.level_id, x_m=excluded.x_m, y_m=excluded.y_m, z_m=excluded.z_m,
-        mount=excluded.mount, location_path=excluded.location_path,
+        mount=excluded.mount, attrs=excluded.attrs, location_path=excluded.location_path,
         location_segments=excluded.location_segments, updated_at=excluded.updated_at""",
         (record_id, payload.level_id, payload.x_m, payload.y_m, payload.z_m, payload.mount,
-         location_path, json.dumps(segments), at),
+         json.dumps(attrs), location_path, json.dumps(segments), at),
     )
     saved = DevicePlacement(
         record_id=record_id,
@@ -389,6 +416,7 @@ def set_placement(db, record_id: str, payload: DevicePlacementInput, actor: str)
         y_m=payload.y_m,
         z_m=payload.z_m,
         mount=payload.mount,
+        attrs=attrs,
         location_path=location_path,
         location_segments=segments,
         updated_at=at,

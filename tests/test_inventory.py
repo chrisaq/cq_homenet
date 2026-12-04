@@ -932,11 +932,13 @@ def test_floorplan_validation_and_colocated_placements(client):
             "y_m": 1.5,
             "z_m": 1.4,
             "mount": "shelf",
+            "attrs": {"height": "mid", "blank": "   "},
             "location_segments": ["House_ground", "bedroom", "table", "shelf_2"],
         },
     )
     assert p2.status_code == 200, p2.text
     assert p2.json()["location_path"] == "House_ground.bedroom.table.shelf_2"
+    assert p2.json()["attrs"] == {"height": "mid"}
 
     # Reject wildcard segment in placement path
     bad_p = client.put(

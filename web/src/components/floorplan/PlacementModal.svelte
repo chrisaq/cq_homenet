@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Entry } from '../../api';
   import type { DevicePlacement, MountKind, PlacedItem, SitePlan } from '../../siteplan/schema.ts';
-  import { parseDottedLocation, slugifySegment } from '../../siteplan/schema.ts';
+  import { deriveHeightBand, HEIGHT_BANDS, parseDottedLocation, slugifySegment } from '../../siteplan/schema.ts';
   import { distanceM, resolveOverlappingZones, roundM } from '../../siteplan/geometry.ts';
 
   const MOUNTS: MountKind[] = ['floor', 'shelf', 'rack', 'wall', 'ceiling', 'desk', 'outdoor'];
@@ -33,6 +33,7 @@
       y_m: number;
       z_m: number | null;
       mount: MountKind | null;
+      attrs: Record<string, string>;
       location_segments: string[];
     }) => Promise<void>;
     onDelete?: (recordId: string) => Promise<void>;
@@ -50,6 +51,8 @@
   let coordY = $state(0);
   let zInput = $state('');
   let mount = $state<MountKind | ''>('');
+  let heightBand = $state('');
+  let extraAttrs = $state<Array<{ key: string; value: string }>>([]);
   let locationPath = $state('');
   let selectedZoneId = $state<string | null>(null);
   let leafSegment = $state('');
@@ -66,6 +69,12 @@
     coordY = roundM(existingPlacement?.y_m ?? yM, 0.01);
     zInput = existingPlacement?.z_m !== null && existingPlacement?.z_m !== undefined ? String(existingPlacement.z_m) : '';
     mount = existingPlacement?.mount ?? '';
+    const existingAttrs = existingPlacement?.attrs ?? {};
+    heightBand = existingAttrs.height ?? '';
+    extraAttrs = Object.entries(existingAttrs)
+      .filter(([k]) => k !== 'height')
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => ({ key, value }));
     const zonesAtSpot = resolveOverlappingZones(plan, levelId, coordX, coordY);
     if (existingPlacement) {
       locationPath = existingPlacement.location_path;
@@ -125,12 +134,20 @@
     }
     saving = true;
     try {
+      const attrs: Record<string, string> = {};
+      if (heightBand.trim()) attrs.height = heightBand.trim();
+      for (const row of extraAttrs) {
+        const k = row.key.trim();
+        const v = row.value.trim();
+        if (k && v) attrs[k] = v;
+      }
       await onSave(recordId, {
         level_id: levelId,
         x_m: roundM(coordX, 0.01),
         y_m: roundM(coordY, 0.01),
         z_m: zVal !== null ? roundM(zVal, 0.01) : null,
         mount: mount ? mount : null,
+        attrs,
         location_segments: parsedPath.segments,
       });
     } catch (err) {
@@ -266,6 +283,40 @@
           {/each}
         </select>
       </label>
+
+      <div class="fp-field-section">
+        <div class="fp-field-label">
+          <span>Vertical height (optional — omitted if blank)</span>
+          {#if zInput.trim() !== ''}
+            <button type="button" class="light fp-btn-xs" onclick={() => {
+              const band = deriveHeightBand(Number(zInput), level?.ceiling_height_m);
+              if (band) heightBand = band;
+            }}>Auto from z</button>
+          {/if}
+        </div>
+        <div class="pill-group">
+          <button type="button" class="pill" class:active={heightBand === ''} onclick={() => { heightBand = ''; }}>None</button>
+          {#each HEIGHT_BANDS as band (band)}
+            <button type="button" class="pill" class:active={heightBand === band} onclick={() => { heightBand = band; }}>
+              {band[0].toUpperCase() + band.slice(1)}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="fp-field-section">
+        <div class="fp-field-label">
+          <span>Placement attributes (optional)</span>
+          <button type="button" class="light fp-btn-xs" onclick={() => { extraAttrs = [...extraAttrs, { key: '', value: '' }]; }}>+ Add attribute</button>
+        </div>
+        {#each extraAttrs as row, idx (idx)}
+          <div class="fp-leaf-row">
+            <input type="text" placeholder="key (e.g. rack_u)" bind:value={row.key} />
+            <input type="text" placeholder="value (e.g. 4)" bind:value={row.value} />
+            <button type="button" class="light fp-btn-xs" aria-label="Remove attribute" onclick={() => { extraAttrs = extraAttrs.filter((_, i) => i !== idx); }}>×</button>
+          </div>
+        {/each}
+      </div>
 
       {#if colocated.length > 0}
         <div class="fp-colocated-box">
