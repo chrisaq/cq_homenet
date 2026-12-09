@@ -422,6 +422,7 @@
 
   function itemRoleBucket(role: string): RoleKey | null {
     const r = role.toLowerCase();
+    if (r === 'modem' || r === 'external') return 'router';
     if (r === 'router' || r === 'switch' || r === 'ap' || r === 'panel' || r === 'jack' || r === 'host') return r;
     return null;
   }
@@ -601,6 +602,8 @@
   function pinGlyph(item: PlacedItem): string {
     switch (item.role.toLowerCase()) {
       case 'router': return 'R';
+      case 'modem': return 'M';
+      case 'external': return 'E';
       case 'switch': return 'S';
       case 'ap': return 'W';
       case 'panel': return 'P';

@@ -138,7 +138,9 @@ h3 { font-size: 15px; margin: 18px 0 8px; }
 .graph-node.cat-panel { border-top-color: #6b5b95; }
 .graph-node.cat-vlan { border-top-color: #b5651d; }
 .graph-node.cat-network { border-top-color: #3a7ca5; }
-.graph-node.cat-egress { border-top-color: #c45d3a; }
+.graph-node.cat-egress { border-top-color: #c45d3a; background: linear-gradient(180deg, #fffaf6 0%, #ffffff 100%); }
+.graph-node.cat-external { border-style: dashed; border-top-style: solid; border-top-color: #c45d3a; background: linear-gradient(180deg, #fffaf6 0%, #ffffff 100%); }
+.graph-node.cat-modem { border-top-color: #0e7490; background: linear-gradient(180deg, #f3fafb 0%, #ffffff 100%); }
 .graph-node.cat-neighbor { border-top-color: #7b61a8; }
 .graph-node.chosen { outline: 2px solid var(--focus); box-shadow: 0 0 0 4px #2a879526; }
 .graph-node .svelte-flow__handle { opacity: 0; pointer-events: none; }

@@ -75,7 +75,7 @@ export function statusTone(status: string): 'ok' | 'warn' | 'error' | 'neutral' 
 export function nodeCategory(item: Entry): string {
   if (item.kind === 'device') {
     const role = String(item.data.role || '').toLowerCase();
-    if (['router', 'switch', 'ap'].includes(role)) return role;
+    if (['router', 'switch', 'ap', 'modem', 'external'].includes(role)) return role;
     return 'device';
   }
   return item.kind;

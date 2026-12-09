@@ -444,7 +444,8 @@ export function buildPhysicalBackbone(
     });
   }
 
-  // Compute BFS depth starting from router(s) so edges always orient top-down
+  // Compute BFS depth starting from router(s) so edges always orient top-down:
+  // external (-1) -> modem/ONT (0) -> router (1) -> core switches (2) -> access switches/APs (3+)
   const depth = new Map<string, number>();
   const routers = devices.filter(d => d.data.role === 'router');
   const roots = routers.length ? routers : devices.slice(0, 1);
@@ -452,6 +453,11 @@ export function buildPhysicalBackbone(
   for (const item of rawLinks) {
     deviceAdj.set(item.aDev.id, [...(deviceAdj.get(item.aDev.id) ?? []), item.bDev.id]);
     deviceAdj.set(item.bDev.id, [...(deviceAdj.get(item.bDev.id) ?? []), item.aDev.id]);
+  }
+  for (const dev of devices) {
+    const r = String(dev.data.role ?? '').toLowerCase();
+    if (r === 'external') depth.set(dev.id, -1);
+    else if (r === 'modem') depth.set(dev.id, 0);
   }
   const bfsQueue: string[] = [];
   for (const root of roots) {
@@ -472,7 +478,55 @@ export function buildPhysicalBackbone(
   const nodes: MapNode[] = [];
   const edges: MapEdge[] = [];
 
-  // Group IPv4 + IPv6 egress by (device, interface) into one WAN node per WAN interface
+  // Helper: trace from a router WAN interface's physical port through any modem(s) to an external network node
+  function findPhysicalWanChain(routerId: string, iface: Entry | undefined): { external?: Entry; modem?: Entry } {
+    if (!iface) return {};
+    const osName = String(iface.data.os_name ?? iface.name ?? '').toLowerCase();
+    const ifacePortId = iface.refs.port ?? '';
+    const matchingLinks = rawLinks.filter(ln => {
+      if (ln.aDev.id === routerId) {
+        return ln.aPort.id === ifacePortId || ln.aPort.name.toLowerCase() === osName || String(ln.aPort.data.os_name ?? '').toLowerCase() === osName;
+      }
+      if (ln.bDev.id === routerId) {
+        return ln.bPort.id === ifacePortId || ln.bPort.name.toLowerCase() === osName || String(ln.bPort.data.os_name ?? '').toLowerCase() === osName;
+      }
+      return false;
+    });
+    const seen = new Set<string>([routerId]);
+    const queue: Entry[] = [];
+    for (const ln of matchingLinks) {
+      const peer = ln.aDev.id === routerId ? ln.bDev : ln.aDev;
+      const pr = String(peer.data.role ?? '').toLowerCase();
+      if (pr === 'modem' || pr === 'external') {
+        seen.add(peer.id);
+        queue.push(peer);
+      }
+    }
+    let modem: Entry | undefined;
+    let external: Entry | undefined;
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const cr = String(cur.data.role ?? '').toLowerCase();
+      if (cr === 'external' && !external) external = cur;
+      if (cr === 'modem' && !modem) modem = cur;
+      for (const nextId of deviceAdj.get(cur.id) ?? []) {
+        if (seen.has(nextId)) continue;
+        const nextDev = byId.get(nextId);
+        if (!nextDev) continue;
+        const nr = String(nextDev.data.role ?? '').toLowerCase();
+        if (nr === 'modem' || nr === 'external') {
+          seen.add(nextId);
+          queue.push(nextDev);
+        }
+      }
+    }
+    return { external, modem };
+  }
+
+  // Group IPv4 + IPv6 egress by (device, interface) into one WAN summary per WAN interface.
+  // If the router's physical WAN port is cabled to a documented `external` network, enrich that node directly;
+  // if cabled to a `modem` without an `external` node behind it, attach the Internet WAN cloud to the modem.
+  const egressEnrichmentByExternal = new Map<string, { families: string; ip: string; via: string }>();
   const egressGroups = new Map<string, Entry[]>();
   for (const eg of egressList) {
     const key = `${eg.refs.device ?? ''}|${eg.refs.interface ?? eg.id}`;
@@ -485,6 +539,20 @@ export function buildPhysicalBackbone(
     const families = group.map(g => `IPv${g.data.family ?? 4}`).sort().join(' + ');
     const natIps = group.flatMap(g => Array.isArray(g.data.nat_addresses) ? g.data.nat_addresses : [])
       .filter((x): x is string => typeof x === 'string');
+    const wanIps = group.flatMap(g => Array.isArray(g.data.wan_addresses) ? g.data.wan_addresses : [])
+      .filter((x): x is string => typeof x === 'string');
+    const pubIp = natIps[0] ?? wanIps[0] ?? '';
+
+    const chain = router ? findPhysicalWanChain(router.id, iface) : {};
+    if (chain.external) {
+      egressEnrichmentByExternal.set(chain.external.id, {
+        families,
+        ip: pubIp,
+        via: iface ? `via ${iface.name}` : 'WAN',
+      });
+      continue;
+    }
+
     const nodeId = `wan:${groupKey}`;
     nodes.push({
       id: nodeId,
@@ -493,19 +561,20 @@ export function buildPhysicalBackbone(
       role: families,
       category: 'egress',
       location: '',
-      subtitle: natIps[0] ?? (iface ? String(iface.data.os_name ?? iface.name) : ''),
+      subtitle: pubIp || (iface ? String(iface.data.os_name ?? iface.name) : ''),
       meta: iface ? [`via ${iface.name}`] : [],
       linkState: 'up',
       width: 224,
       height: 102,
     });
-    if (router) {
+    const attachTarget = chain.modem ?? router;
+    if (attachTarget) {
       edges.push({
-        id: `${nodeId}->${router.id}`,
+        id: `${nodeId}->${attachTarget.id}`,
         source: nodeId,
-        target: router.id,
+        target: attachTarget.id,
         recordId: primary.id,
-        label: iface ? `${iface.name} · WAN` : 'WAN',
+        label: chain.modem ? 'ISP Fiber / WAN' : (iface ? `${iface.name} · WAN` : 'WAN'),
         tier: '1g',
       });
     }
@@ -516,20 +585,31 @@ export function buildPhysicalBackbone(
     const ip = deviceIp(dev, activeRecords);
     const stats = portStats.get(dev.id);
     const hostCount = hostCountByDevice.get(dev.id) ?? 0;
+    const role = String(dev.data.role || 'device').toLowerCase();
+    const wanInfo = egressEnrichmentByExternal.get(dev.id);
     const meta: string[] = [];
-    if (stats && stats.total > 0) meta.push(`${stats.up}/${stats.total} ports up`);
-    if (hostCount > 0) meta.push(`${hostCount} ${hostCount === 1 ? 'client' : 'clients'}`);
-    const role = String(dev.data.role || 'device');
+    if (wanInfo) {
+      meta.push(wanInfo.families);
+      meta.push(wanInfo.via);
+    } else {
+      if (stats && stats.total > 0 && role !== 'external') meta.push(`${stats.up}/${stats.total} ports up`);
+      if (hostCount > 0) meta.push(`${hostCount} ${hostCount === 1 ? 'client' : 'clients'}`);
+    }
+    const roleBadge = role === 'external'
+      ? 'REMOTE / ISP'
+      : role === 'modem'
+        ? 'MODEM / ONT'
+        : role.toUpperCase();
     nodes.push({
       id: dev.id,
       recordId: dev.id,
       label: dev.name,
-      role: role.toUpperCase(),
-      category: ['router', 'switch', 'ap'].includes(role) ? role : 'device',
+      role: roleBadge,
+      category: ['router', 'switch', 'ap', 'modem', 'external'].includes(role) ? role : 'device',
       location: loc?.name ?? '',
-      subtitle: ip ?? '',
+      subtitle: wanInfo?.ip || ip || (role === 'external' ? String(dev.data.notes ?? '').slice(0, 28) : ''),
       meta,
-      linkState: parseLinkState(dev.data.status) === 'down' ? 'down' : stats && stats.up > 0 ? 'up' : '',
+      linkState: wanInfo ? 'up' : (parseLinkState(dev.data.status) === 'down' ? 'down' : stats && stats.up > 0 ? 'up' : ''),
       width: 224,
       height: 106,
     });

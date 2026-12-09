@@ -160,6 +160,35 @@ describe('buildPhysicalBackbone & buildPatchPanelViews', () => {
     assert.equal(p4?.uplinkTarget?.device.id, erx.id);
     assert.match(p4?.uplinkTarget?.viaPanel ?? '', /Panel #4/);
   });
+
+  it('orients external remote networks and modems above the router and enriches WAN egress', () => {
+    const ext = entry('device:isp', 'device', 'ISP Fiber / Internet', {}, { role: 'external' });
+    const extPort = entry('port:isp/uplink', 'port', 'uplink', { device: ext.id }, { status: 'up' });
+    const modem = entry('device:ont', 'device', 'ISP Media Converter', {}, { role: 'modem' });
+    const modemWan = entry('port:ont/wan', 'port', 'wan', { device: modem.id }, { status: 'up' });
+    const modemLan = entry('port:ont/lan', 'port', 'lan', { device: modem.id }, { status: 'up' });
+    const rWan = entry('port:routelord/igc0', 'port', 'igc0', { device: router.id }, { status: 'up', os_name: 'igc0' });
+    const wanIface = entry('interface:routelord/igc0', 'interface', 'igc0', { device: router.id }, { os_name: 'igc0' });
+    const eg4 = entry('egress:v4', 'egress', 'Internet IPv4', { device: router.id, interface: wanIface.id }, { family: 4, nat_addresses: ['88.91.201.37'] });
+    const cExtModem = entry('cable:ext-ont', 'cable', 'Fiber to ONT', { a: extPort.id, b: modemWan.id });
+    const cModemRouter = entry('cable:ont-router', 'cable', 'ONT to Router', { a: modemLan.id, b: rWan.id });
+
+    const wanRecords = [router, ext, extPort, modem, modemWan, modemLan, rWan, wanIface, eg4, cExtModem, cModemRouter];
+    const wanLinks: Link[] = [
+      { id: cExtModem.id, source: extPort.id, target: modemWan.id, relation: 'cable', record_id: cExtModem.id, status: 'documented' },
+      { id: cModemRouter.id, source: modemLan.id, target: rWan.id, relation: 'cable', record_id: cModemRouter.id, status: 'documented' },
+    ];
+
+    const graph = buildPhysicalBackbone(wanRecords, wanLinks, []);
+    // No duplicate synthetic Internet WAN node when external node is physically cabled
+    assert.ok(!graph.nodes.some(n => n.id.startsWith('wan:')));
+    const extNode = graph.nodes.find(n => n.id === ext.id);
+    assert.equal(extNode?.category, 'external');
+    assert.equal(extNode?.subtitle, '88.91.201.37');
+    // Edges orient top-down: external -> modem -> router
+    assert.ok(graph.edges.some(e => e.source === ext.id && e.target === modem.id));
+    assert.ok(graph.edges.some(e => e.source === modem.id && e.target === router.id));
+  });
 });
 
 describe('buildLogicalArchitecture & buildVlanSwitchMatrix', () => {

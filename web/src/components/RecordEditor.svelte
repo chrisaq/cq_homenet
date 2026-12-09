@@ -22,6 +22,7 @@
   let notes = $state(untrack(() => String(initial.data.notes ?? '')));
   let retired = $state(untrack(() => Boolean(initial.data.retired)));
   let role = $state(untrack(() => String(initial.data.role ?? '')));
+  let autoCreatePorts = $state(true);
   let cableStatus = $state(untrack(() => String(initial.data.status ?? 'documented')));
   let cableA = $state(untrack(() => initial.refs.a ?? ''));
   let cableB = $state(untrack(() => initial.refs.b ?? ''));
@@ -134,6 +135,29 @@
     const id = isNew ? generatedId : initial.id;
     const payload: RecordItem = { id, kind, name: name.trim(), data, refs };
     await api('/inventory/' + id, 'PUT', payload);
+    if (isNew && kind === 'device' && autoCreatePorts) {
+      const slug = id.split(':', 2)[1] || slugKey(name);
+      const defaultPorts = role === 'modem'
+        ? [
+            { name: 'lan', data: { medium: 'copper', side: 'lan' } },
+            { name: 'wan', data: { medium: 'fiber', side: 'wan' } },
+          ]
+        : role === 'external'
+          ? [{ name: 'uplink', data: { medium: 'wan' } }]
+          : [];
+      for (const p of defaultPorts) {
+        const pid = `port:${slug}/${p.name}`;
+        if (!byId.has(pid)) {
+          await api('/inventory/' + pid, 'PUT', {
+            id: pid,
+            kind: 'port',
+            name: p.name,
+            data: p.data,
+            refs: { device: id },
+          });
+        }
+      }
+    }
     await onSaved(id);
   }
 </script>
@@ -194,9 +218,21 @@
           <option value="router">Router</option>
           <option value="switch">Switch</option>
           <option value="ap">Access point</option>
+          <option value="modem">Media converter / ONT</option>
+          <option value="external">Remote network / ISP</option>
           <option value="unifi">UniFi</option>
         </select>
       </label>
+      {#if isNew && (role === 'modem' || role === 'external')}
+        <label class="checkbox-row">
+          <input type="checkbox" bind:checked={autoCreatePorts}>
+          {#if role === 'modem'}
+            Auto-create LAN &amp; WAN ports (ready to cable)
+          {:else}
+            Auto-create uplink port (ready to cable)
+          {/if}
+        </label>
+      {/if}
     {/if}
     {#if kind === 'vlan'}
       <label>VLAN tag
