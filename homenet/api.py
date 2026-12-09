@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
@@ -470,6 +470,171 @@ def edit(identifier: str, item: Record, user: Identity = Depends(admin)) -> Reco
         store.audit(db, user.username, "edit", item.id,
                     previous.model_dump_json() if previous else None, item.model_dump_json())
     return item
+
+
+class CableConnectRequest(BaseModel):
+    endpoint_a: str
+    endpoint_b: str
+    side_a: Literal["front", "rear"] | None = None
+    side_b: Literal["front", "rear"] | None = None
+    status: Literal["documented", "planned"] = "documented"
+    name: str | None = None
+    replace: bool = False
+
+
+def _active_cables_for(existing: dict[str, Record], endpoint_id: str) -> list[Record]:
+    return [
+        row for row in existing.values()
+        if row.kind == "cable"
+        and row.data.get("status") != "planned"
+        and not row.data.get("retired")
+        and endpoint_id in {row.refs.get("a"), row.refs.get("b")}
+    ]
+
+
+def _resolve_sided_endpoint(
+    db: sqlite3.Connection,
+    existing: dict[str, Record],
+    endpoint_id: str,
+    side: Literal["front", "rear"] | None,
+    now: str,
+    username: str,
+) -> str:
+    ep = existing.get(endpoint_id)
+    if not ep or ep.kind not in {"port", "jack"}:
+        raise HTTPException(422, f"Endpoint {endpoint_id} must be an existing port or jack")
+    if side is None:
+        return ep.id
+
+    is_panel_port = ep.kind == "port" and "panel" in ep.refs
+    is_jack = ep.kind == "jack"
+    if not (is_panel_port or is_jack):
+        return ep.id
+
+    # Locate front/rear pair via pass_through link
+    if ep.refs.get("pass_through") and ep.refs["pass_through"] in existing:
+        front = existing[ep.refs["pass_through"]]
+        rear: Record | None = ep
+    else:
+        front = ep
+        rear = next(
+            (row for row in existing.values()
+             if row.kind == ep.kind and row.refs.get("pass_through") == front.id and not row.data.get("retired")),
+            None,
+        )
+
+    if side == "front":
+        # If a single-sided wall jack is already cabled on its in-wall run, split out a rear pass-through
+        # termination and move the existing cable to the rear so the front side is free for a room device.
+        if is_jack and rear is None:
+            active_on_front = _active_cables_for(existing, front.id)
+            if active_on_front:
+                rear_id = f"{front.id}/rear"
+                while rear_id in existing:
+                    rear_id = f"{rear_id}-{uuid4().hex[:4]}"
+                rear = Record(
+                    id=rear_id,
+                    kind="jack",
+                    name=f"{front.name} rear",
+                    data={"side": "rear"},
+                    refs={"pass_through": front.id},
+                )
+                store.insert(db, "local", rear, now)
+                store.audit(db, username, "edit", rear.id, None, rear.model_dump_json())
+                existing[rear.id] = rear
+                existing_cable = active_on_front[0]
+                prev_json = existing_cable.model_dump_json()
+                updated_refs = {
+                    k: (rear.id if v == front.id else v)
+                    for k, v in existing_cable.refs.items()
+                }
+                moved = existing_cable.model_copy(update={"refs": updated_refs})
+                store.insert(db, "local", moved, now)
+                store.audit(db, username, "edit", moved.id, prev_json, moved.model_dump_json())
+                existing[moved.id] = moved
+        return front.id
+
+    # side == "rear"
+    if rear is not None:
+        return rear.id
+
+    base_id = front.id[:-6] if front.id.endswith("/front") else front.id
+    rear_id = f"{base_id}/rear"
+    while rear_id in existing:
+        rear_id = f"{rear_id}-{uuid4().hex[:4]}"
+    if is_panel_port:
+        rear_data: dict[str, object] = {"side": "rear"}
+        if front.data.get("label"):
+            rear_data["label"] = front.data["label"]
+        rear = Record(
+            id=rear_id,
+            kind="port",
+            name=front.name,
+            data=rear_data,
+            refs={"panel": front.refs["panel"], "pass_through": front.id},
+        )
+    else:
+        rear = Record(
+            id=rear_id,
+            kind="jack",
+            name=f"{front.name} rear",
+            data={"side": "rear"},
+            refs={"pass_through": front.id},
+        )
+    store.insert(db, "local", rear, now)
+    store.audit(db, username, "edit", rear.id, None, rear.model_dump_json())
+    existing[rear.id] = rear
+    return rear.id
+
+
+def _endpoint_display(existing: dict[str, Record], endpoint_id: str) -> str:
+    ep = existing.get(endpoint_id)
+    if not ep:
+        return endpoint_id
+    owner_id = ep.refs.get("device") or ep.refs.get("panel")
+    owner = existing.get(owner_id) if owner_id else None
+    side = f" {ep.data['side']}" if ep.data.get("side") else ""
+    return f"{owner.name} {ep.name}{side}" if owner else f"{ep.name}{side}"
+
+
+@app.post("/api/v1/cables/connect")
+def connect_cable(body: CableConnectRequest, user: Identity = Depends(admin)) -> Record:
+    now = store.now()
+    with store.connect(write=True) as db:
+        existing = {row.id: row for row in store.entries(db)}
+        end_a = _resolve_sided_endpoint(db, existing, body.endpoint_a, body.side_a, now, user.username)
+        end_b = _resolve_sided_endpoint(db, existing, body.endpoint_b, body.side_b, now, user.username)
+        if end_a == end_b:
+            raise HTTPException(422, "A cable requires two different physical endpoints")
+
+        if body.replace and body.status != "planned":
+            for old in _active_cables_for(existing, end_a):
+                if db.execute("SELECT 1 FROM records WHERE dataset='local' AND id=?", (old.id,)).fetchone():
+                    db.execute("DELETE FROM records WHERE dataset='local' AND id=?", (old.id,))
+                    store.audit(db, user.username, "delete", old.id, old.model_dump_json(), None)
+                    existing.pop(old.id, None)
+
+        if body.status != "planned":
+            for ep_id in (end_a, end_b):
+                if _active_cables_for(existing, ep_id):
+                    raise HTTPException(409, f"Endpoint {_endpoint_display(existing, ep_id)} is already cabled")
+
+        cable_name = (body.name or "").strip() or f"{_endpoint_display(existing, end_a)} to {_endpoint_display(existing, end_b)}"
+        slug_a = end_a.split(":", 1)[-1]
+        slug_b = end_b.split(":", 1)[-1]
+        cable_id = f"cable:{slug_a}-{slug_b}"[:191]
+        if cable_id in existing:
+            cable_id = f"cable:{uuid4().hex[:12]}"
+        cable = Record(
+            id=cable_id,
+            kind="cable",
+            name=cable_name,
+            data={"status": body.status},
+            refs={"a": end_a, "b": end_b},
+        )
+        store.insert(db, "local", cable, now)
+        store.audit(db, user.username, "edit", cable.id, None, cable.model_dump_json())
+    return cable
 
 
 @app.delete("/api/v1/inventory/{identifier:path}/identified-mac/{mac}")

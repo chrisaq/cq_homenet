@@ -387,7 +387,7 @@
     if (tool === 'fixture') {
       const pt = snappedWorld(raw);
       pushUndo();
-      const defaults: Record<FixtureKind, [number, number, string]> = {
+      const defaults: Partial<Record<FixtureKind, [number, number, string]>> = {
         stairs: [1.1, 2.8, 'Stairs'],
         rack: [0.8, 0.9, 'Rack'],
         panel: [0.6, 0.4, 'Panel'],
@@ -399,7 +399,7 @@
         counter: [2.2, 0.65, 'Counter'],
         tree: [2.4, 2.4, 'Tree'],
       };
-      const [w, h, lbl] = defaults[fixtureKind];
+      const [w, h, lbl] = defaults[fixtureKind] ?? [1.0, 1.0, fixtureKind];
       const fix: Fixture = {
         id: uid('fix'),
         level_id: activeLevelId,

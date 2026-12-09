@@ -413,11 +413,33 @@
             </section>
           {:else if physicalTab === 'switches'}
             <div class="subview-wrap">
-              <SwitchPortsView groups={switchGroups} selectedId={selected} onOpen={open} />
+              <SwitchPortsView
+                groups={switchGroups}
+                {all}
+                {byId}
+                {links}
+                {viewer}
+                selectedId={selected}
+                onOpen={open}
+                onReload={reload}
+                onRun={run}
+                onNotice={msg => { notice = msg; }}
+              />
             </div>
           {:else}
             <div class="subview-wrap">
-              <PatchPanelView panels={patchPanels} selectedId={selected} onOpen={open} />
+              <PatchPanelView
+                panels={patchPanels}
+                {all}
+                {byId}
+                {links}
+                {viewer}
+                selectedId={selected}
+                onOpen={open}
+                onReload={reload}
+                onRun={run}
+                onNotice={msg => { notice = msg; }}
+              />
             </div>
           {/if}
         {/if}

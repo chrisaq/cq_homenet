@@ -232,6 +232,40 @@ h3 { font-size: 15px; margin: 18px 0 8px; }
 .lane-jack { border-left: 3px solid #6b5b95; font-weight: 600; }
 .lane-room { border-left: 3px solid #3a7ca5; }
 .lane-device { border-left: 3px solid #1f5f8b; }
+.panel-lane-group { display: grid; gap: 4px; }
+.lane-cell-row { display: flex; align-items: center; gap: 4px; }
+.lane-cell-row .lane-pill { flex: 1 1 auto; min-width: 0; }
+.lane-mini-btn {
+  flex: none; border: 1px solid #d2e0e4; background: #fff; color: #3a5661;
+  border-radius: 5px; width: 24px; height: 24px; padding: 0; font-size: 12px; line-height: 1;
+  display: inline-grid; place-items: center; cursor: pointer;
+}
+.lane-mini-btn:hover { border-color: var(--focus); background: #edf6f6; color: #164b45; }
+.lane-mini-btn.danger:hover { border-color: #c95959; background: #fdf2f2; color: #a93535; }
+.lane-connect-trigger {
+  width: 100%; border: 1px dashed #9cbcc0; background: #ffffff; color: #1e5b54;
+  border-radius: 6px; padding: 5px 8px; font-size: 12px; font-weight: 600; text-align: center; cursor: pointer;
+}
+.lane-connect-trigger:hover { border-color: #20635c; background: #e8f5f3; }
+.lane-connect-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: 7px; background: #edf6f5; border: 1px solid #bad8d4;
+}
+.lane-connect-title { font-size: 12.5px; color: #174944; }
+.lane-connect-filter { max-width: 180px; }
+.lane-connect-bar select { max-width: 300px; }
+.dual-side-card {
+  border: 1px solid #d5e6e3; background: #f6fbfa; border-radius: 8px; padding: 10px 12px;
+  display: grid; gap: 8px; margin-bottom: 12px;
+}
+.side-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.side-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.side-actions { display: flex; align-items: center; gap: 8px; }
+.side-connect-form {
+  display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid #d5e6e3;
+}
+.port-cable-cell { white-space: nowrap; }
+.port-connect-row td { background: #f3f9f8; padding: 8px 10px; }
 .lane-empty { font-size: 12px; color: #80959d; padding-left: 6px; }
 
 /* Hosts by VLAN Board */

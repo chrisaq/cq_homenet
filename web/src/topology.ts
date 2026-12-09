@@ -731,10 +731,10 @@ export function buildPatchPanelViews(records: Entry[], links: Link[]): PatchPane
       for (const { to, link } of adj.get(front.id) ?? []) {
         if (link.relation !== 'cable') continue;
         const target = byId.get(to);
-        const dev = target?.refs.device ? byId.get(target.refs.device) : undefined;
+        const owner = target ? (byId.get(target.refs.device || target.refs.panel) ?? target) : undefined;
         const cable = byId.get(link.record_id);
-        if (target && dev && cable) {
-          frontLink = { device: dev, port: target, cable, planned: link.status === 'planned' };
+        if (target && owner && cable) {
+          frontLink = { device: owner, port: target, cable, planned: link.status === 'planned' };
           break;
         }
       }

@@ -28,10 +28,18 @@
   } = $props();
 
   let portSort: Sort = $state(null);
+  let connectSide = $state<'front' | 'rear' | 'single' | null>(null);
+  let connectTarget = $state('');
+  let connectQuery = $state('');
+  let connectReplace = $state(false);
 
   $effect(() => {
     void current.id;
     portSort = null;
+    connectSide = null;
+    connectTarget = '';
+    connectQuery = '';
+    connectReplace = false;
   });
 
   function nextSort(column: number) {
@@ -80,6 +88,117 @@
 
   const children = $derived(current.kind === 'device' || current.kind === 'panel'
     ? all.filter(row => row.refs.device === current.id || row.refs.panel === current.id) : []);
+
+  // Dual-side pass-through awareness for patch panel ports and wall jacks
+  const isPassThroughEndpoint = $derived(
+    (current.kind === 'port' && Boolean(current.refs.panel)) || current.kind === 'jack',
+  );
+
+  const sidePair = $derived.by(() => {
+    if (!isPassThroughEndpoint) return null;
+    let front: Entry = current;
+    let rear: Entry | null = null;
+    if (current.refs.pass_through && byId.has(current.refs.pass_through)) {
+      front = byId.get(current.refs.pass_through)!;
+      rear = current;
+    } else {
+      rear = all.find(r => r.kind === current.kind && r.refs.pass_through === current.id && !r.data.retired) ?? null;
+    }
+
+    const activeCableFor = (epId: string | null) => {
+      if (!epId) return null;
+      const ln = links.find(w => w.relation === 'cable' && w.status !== 'planned' && (w.source === epId || w.target === epId));
+      if (!ln) return null;
+      const otherId = ln.source === epId ? ln.target : ln.source;
+      return { link: ln, cable: byId.get(ln.record_id) ?? null, otherId };
+    };
+
+    const frontCable = activeCableFor(front.id);
+    const rearCable = activeCableFor(rear?.id ?? null);
+    // For a legacy single-sided wall jack (no rear record yet) whose cable comes from a panel rear port,
+    // show that existing run under Rear so the user can clearly connect a device to the Front side.
+    if (current.kind === 'jack' && !rear && frontCable) {
+      const other = byId.get(frontCable.otherId);
+      if (other?.refs.panel || other?.data.side === 'rear') {
+        return { front, rear: null, frontCable: null, rearCable: frontCable };
+      }
+    }
+    return { front, rear, frontCable, rearCable };
+  });
+
+  const singlePortCable = $derived.by(() => {
+    if (current.kind !== 'port' || current.refs.panel) return null;
+    const ln = links.find(w => w.relation === 'cable' && w.status !== 'planned' && (w.source === current.id || w.target === current.id));
+    if (!ln) return null;
+    const otherId = ln.source === current.id ? ln.target : ln.source;
+    return { link: ln, cable: byId.get(ln.record_id) ?? null, otherId };
+  });
+
+  const occupiedEndpoints = $derived.by(() => {
+    const set = new Set<string>();
+    for (const ln of links) {
+      if (ln.relation !== 'cable' || ln.status === 'planned') continue;
+      set.add(ln.source);
+      set.add(ln.target);
+    }
+    return set;
+  });
+
+  const connectChoices = $derived.by(() => {
+    const exclude = new Set<string>([current.id]);
+    if (sidePair) {
+      exclude.add(sidePair.front.id);
+      if (sidePair.rear) exclude.add(sidePair.rear.id);
+    }
+    const q = connectQuery.trim().toLowerCase();
+    return all
+      .filter(item => ['port', 'jack'].includes(item.kind) && !item.data.retired && !exclude.has(item.id))
+      .sort((a, b) => labelOf(byId, a.id).localeCompare(labelOf(byId, b.id), undefined, { numeric: true }))
+      .filter(ep => !q || `${labelOf(byId, ep.id)} ${ep.id}`.toLowerCase().includes(q));
+  });
+
+  function startConnect(side: 'front' | 'rear' | 'single', replace: boolean) {
+    if (connectSide === side && connectReplace === replace) {
+      connectSide = null;
+      return;
+    }
+    connectSide = side;
+    connectReplace = replace;
+    connectTarget = '';
+    connectQuery = '';
+  }
+
+  async function submitConnect(event: SubmitEvent) {
+    event.preventDefault();
+    if (!connectSide || !connectTarget) return;
+    const side = connectSide;
+    const target = connectTarget;
+    const replace = connectReplace;
+    const endpointA = sidePair ? sidePair.front.id : current.id;
+    await onRun(async () => {
+      await api('/cables/connect', 'POST', {
+        endpoint_a: endpointA,
+        side_a: side === 'single' ? null : side,
+        endpoint_b: target,
+        replace,
+      });
+      connectSide = null;
+      connectTarget = '';
+      connectQuery = '';
+      await onReload();
+      onNotice(side === 'single' ? 'Cable connected.' : `Connected ${side} side.`);
+    });
+  }
+
+  async function disconnectCableId(cableId: string | undefined) {
+    if (!cableId) return;
+    if (!confirm('Disconnect this cable?')) return;
+    await onRun(async () => {
+      await api('/inventory/' + encodeURIComponent(cableId), 'DELETE');
+      await onReload();
+      onNotice('Cable disconnected.');
+    });
+  }
 </script>
 
 <section class="detail-body">
@@ -210,8 +329,118 @@
     {/if}
   {/if}
 
+  {#if sidePair}
+    <h3>{current.kind === 'jack' ? 'Wall jack sides (Rear ↔ Front)' : 'Patch panel sides (Front ↔ Rear)'}</h3>
+    <div class="dual-side-card">
+      <div class="side-row">
+        <div class="side-meta">
+          <span class="tag">Front side</span>
+          {#if sidePair.frontCable}
+            <button class="text-button" type="button" onclick={() => onOpen(sidePair!.frontCable!.otherId)}>
+              {label(sidePair.frontCable.otherId)}
+            </button>
+          {:else}
+            <span class="muted">Not connected</span>
+          {/if}
+        </div>
+        {#if viewer.role === 'admin'}
+          <div class="side-actions">
+            {#if sidePair.frontCable}
+              <button class="text-button" type="button" onclick={() => startConnect('front', true)}>Change</button>
+              <button class="text-button danger-link" type="button" onclick={() => disconnectCableId(sidePair?.frontCable?.cable?.id)}>Disconnect</button>
+            {:else}
+              <button class="text-button" type="button" onclick={() => startConnect('front', false)}>+ Connect front</button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      <div class="side-row">
+        <div class="side-meta">
+          <span class="tag">Rear side</span>
+          {#if sidePair.rearCable}
+            <button class="text-button" type="button" onclick={() => onOpen(sidePair!.rearCable!.otherId)}>
+              {label(sidePair.rearCable.otherId)}
+            </button>
+          {:else}
+            <span class="muted">Not connected</span>
+          {/if}
+        </div>
+        {#if viewer.role === 'admin'}
+          <div class="side-actions">
+            {#if sidePair.rearCable}
+              <button class="text-button" type="button" onclick={() => startConnect('rear', true)}>Change</button>
+              <button class="text-button danger-link" type="button" onclick={() => disconnectCableId(sidePair?.rearCable?.cable?.id)}>Disconnect</button>
+            {:else}
+              <button class="text-button" type="button" onclick={() => startConnect('rear', false)}>+ Connect rear</button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+
+      {#if viewer.role === 'admin' && (connectSide === 'front' || connectSide === 'rear')}
+        <form class="side-connect-form" onsubmit={submitConnect}>
+          <div class="small muted">
+            {connectReplace ? 'Replace' : 'Attach'} <strong>{connectSide} side</strong> cable to:
+          </div>
+          <input type="search" placeholder="Filter ports or jacks…" bind:value={connectQuery} />
+          <select bind:value={connectTarget} required>
+            <option value="">Choose a port or jack ({connectChoices.length})…</option>
+            {#each connectChoices as ep (ep.id)}
+              <option value={ep.id}>{labelOf(byId, ep.id)}{occupiedEndpoints.has(ep.id) ? ' (cabled)' : ''}</option>
+            {/each}
+          </select>
+          <div class="form-actions">
+            <button class="primary" type="submit" disabled={!connectTarget}>Connect</button>
+            <button class="light" type="button" onclick={() => { connectSide = null; }}>Cancel</button>
+          </div>
+        </form>
+      {/if}
+    </div>
+  {:else if current.kind === 'port'}
+    <h3>Direct cable</h3>
+    <div class="dual-side-card">
+      <div class="side-row">
+        <div class="side-meta">
+          {#if singlePortCable}
+            <button class="text-button" type="button" onclick={() => onOpen(singlePortCable!.otherId)}>
+              {label(singlePortCable.otherId)}
+            </button>
+          {:else}
+            <span class="muted">Not cabled</span>
+          {/if}
+        </div>
+        {#if viewer.role === 'admin'}
+          <div class="side-actions">
+            {#if singlePortCable}
+              <button class="text-button" type="button" onclick={() => startConnect('single', true)}>Change</button>
+              <button class="text-button danger-link" type="button" onclick={() => disconnectCableId(singlePortCable?.cable?.id)}>Disconnect</button>
+            {:else}
+              <button class="text-button" type="button" onclick={() => startConnect('single', false)}>+ Connect cable</button>
+            {/if}
+          </div>
+        {/if}
+      </div>
+      {#if viewer.role === 'admin' && connectSide === 'single'}
+        <form class="side-connect-form" onsubmit={submitConnect}>
+          <input type="search" placeholder="Filter ports or jacks…" bind:value={connectQuery} />
+          <select bind:value={connectTarget} required>
+            <option value="">Choose a port or jack ({connectChoices.length})…</option>
+            {#each connectChoices as ep (ep.id)}
+              <option value={ep.id}>{labelOf(byId, ep.id)}{occupiedEndpoints.has(ep.id) ? ' (cabled)' : ''}</option>
+            {/each}
+          </select>
+          <div class="form-actions">
+            <button class="primary" type="submit" disabled={!connectTarget}>Connect</button>
+            <button class="light" type="button" onclick={() => { connectSide = null; }}>Cancel</button>
+          </div>
+        </form>
+      {/if}
+    </div>
+  {/if}
+
   {#if ['port', 'jack'].includes(current.kind)}
-    <h3>Connected to</h3>
+    <h3>Connected to (end-to-end)</h3>
     {#if connected.length}
       <ul>{#each connected as id (id)}<li><button class="text-button" type="button" onclick={() => onOpen(id)}>{label(id)}</button></li>{/each}</ul>
     {:else}

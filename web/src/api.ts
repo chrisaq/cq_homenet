@@ -59,7 +59,9 @@ export function labelOf(byId: Map<string, Entry>, id: string): string {
   const item = byId.get(id);
   if (!item) return id;
   const owner = byId.get(item.refs.device || item.refs.panel);
-  return owner ? `${owner.name} · ${item.name}${item.data.side ? ' ' + item.data.side : ''}` : item.name;
+  const side = item.data.side ? ` ${item.data.side}` : '';
+  const tag = item.refs.panel && item.data.label ? ` (${item.data.label})` : '';
+  return owner ? `${owner.name} · ${item.name}${side}${tag}` : `${item.name}${side}`;
 }
 
 export function statusTone(status: string): 'ok' | 'warn' | 'error' | 'neutral' {

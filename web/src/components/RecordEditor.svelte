@@ -61,7 +61,11 @@
     return set;
   });
 
-  const cableChoices = $derived(all.filter(item => ['port', 'jack'].includes(item.kind) && !item.data.retired));
+  const cableChoices = $derived(
+    all
+      .filter(item => ['port', 'jack'].includes(item.kind) && !item.data.retired)
+      .sort((a, b) => labelOf(byId, a.id).localeCompare(labelOf(byId, b.id), undefined, { numeric: true })),
+  );
   const routerInterfaces = $derived(all.filter(row => row.kind === 'interface' && byId.get(row.refs.device)?.data.role === 'router'));
   const vlans = $derived(all.filter(row => row.kind === 'vlan' && !row.data.retired));
 

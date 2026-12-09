@@ -1072,4 +1072,76 @@ def test_floorplan_upstream_sync_and_fallback(client, monkeypatch):
     fp_mod.reset_sync_cache()
 
 
+def test_patch_panel_dual_side_and_wall_jack_connect(client):
+    assert login(client).status_code == 200
+
+    # Create a patch panel with a single-sided port, a wall jack, and two switches with ports
+    records = [
+        {"id": "panel:p1", "kind": "panel", "name": "House patch panel", "data": {}, "refs": {}},
+        {"id": "port:panel/p1/2/front", "kind": "port", "name": "2", "data": {"side": "front", "label": "Garage"}, "refs": {"panel": "panel:p1"}},
+        {"id": "jack:p1/2", "kind": "jack", "name": "Garage", "data": {}, "refs": {}},
+        {"id": "device:sw-core", "kind": "device", "name": "Core Switch", "data": {"role": "switch"}, "refs": {}},
+        {"id": "port:sw-core/1", "kind": "port", "name": "1", "data": {}, "refs": {"device": "device:sw-core"}},
+        {"id": "port:sw-core/2", "kind": "port", "name": "2", "data": {}, "refs": {"device": "device:sw-core"}},
+        {"id": "device:sw-garage", "kind": "device", "name": "Garage Switch", "data": {"role": "switch"}, "refs": {}},
+        {"id": "port:sw-garage/1", "kind": "port", "name": "1", "data": {}, "refs": {"device": "device:sw-garage"}},
+    ]
+    for rec in records:
+        res = client.put(f"/api/v1/inventory/{rec['id']}", headers=HEADERS, json=rec)
+        assert res.status_code == 200, res.text
+
+    # 1. Connect rear side of patch panel port 2 -> Garage wall jack (auto-creates rear pass_through port!)
+    rear_res = client.post(
+        "/api/v1/cables/connect",
+        headers=HEADERS,
+        json={"endpoint_a": "port:panel/p1/2/front", "side_a": "rear", "endpoint_b": "jack:p1/2"},
+    )
+    assert rear_res.status_code == 200, rear_res.text
+    rear_cable = rear_res.json()
+    assert rear_cable["refs"]["a"] == "port:panel/p1/2/rear"
+    assert rear_cable["refs"]["b"] == "jack:p1/2"
+
+    # 2. Connect front side of patch panel port 2 -> Core Switch port 1
+    front_res = client.post(
+        "/api/v1/cables/connect",
+        headers=HEADERS,
+        json={"endpoint_a": "port:panel/p1/2/front", "side_a": "front", "endpoint_b": "port:sw-core/1"},
+    )
+    assert front_res.status_code == 200, front_res.text
+    assert front_res.json()["refs"]["a"] == "port:panel/p1/2/front"
+    assert front_res.json()["refs"]["b"] == "port:sw-core/1"
+
+    # 3. Connect Garage Switch port 1 to the front of single-sided Garage wall jack
+    #    (auto-splits jack:p1/2/rear and moves the rear panel cable cleanly!)
+    far_res = client.post(
+        "/api/v1/cables/connect",
+        headers=HEADERS,
+        json={"endpoint_a": "jack:p1/2", "side_a": "front", "endpoint_b": "port:sw-garage/1"},
+    )
+    assert far_res.status_code == 200, far_res.text
+    assert far_res.json()["refs"]["a"] == "jack:p1/2"
+    assert far_res.json()["refs"]["b"] == "port:sw-garage/1"
+
+    # Verify full end-to-end chain exists: sw-core/1 <-> panel 2 front <-> panel 2 rear <-> jack rear <-> jack front <-> sw-garage/1
+    ov = client.get("/api/v1/overview").json()
+    by_id = {n["id"]: n for n in ov["topology"]["nodes"]}
+    assert by_id["port:panel/p1/2/rear"]["refs"]["pass_through"] == "port:panel/p1/2/front"
+    assert by_id["jack:p1/2/rear"]["refs"]["pass_through"] == "jack:p1/2"
+    assert by_id[rear_cable["id"]]["refs"] == {"a": "port:panel/p1/2/rear", "b": "jack:p1/2/rear"}
+
+    # 4. Replace front patch cord to Core Switch port 2 without disturbing rear cable
+    rep_res = client.post(
+        "/api/v1/cables/connect",
+        headers=HEADERS,
+        json={"endpoint_a": "port:panel/p1/2/front", "side_a": "front", "endpoint_b": "port:sw-core/2", "replace": True},
+    )
+    assert rep_res.status_code == 200, rep_res.text
+    assert rep_res.json()["refs"]["b"] == "port:sw-core/2"
+    ov2 = client.get("/api/v1/overview").json()
+    by_id2 = {n["id"]: n for n in ov2["topology"]["nodes"]}
+    assert rear_cable["id"] in by_id2
+    assert front_res.json()["id"] not in by_id2
+
+
+
 
