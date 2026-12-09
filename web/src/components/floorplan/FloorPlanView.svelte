@@ -17,8 +17,9 @@
     siteToLocal, type PlacementCluster,
   } from '../../siteplan/geometry.ts';
   import {
-    exportSitePlanSvg, pinColor, renderArchitecturalBaseSvg, renderArchitecturalDefs,
+    exportSitePlanSvg, pinColor, renderArchitecturalBaseSvg, renderArchitecturalDefs, ROLE_COLORS,
   } from '../../siteplan/svg.ts';
+  import type { SitePlanOverlay } from '../../siteplan/overlays.ts';
   import FloorPlanEditor from './FloorPlanEditor.svelte';
   import PlacementModal from './PlacementModal.svelte';
 
@@ -50,17 +51,72 @@
   const placements = $derived(floorplan?.placements ?? []);
   const managedExternally = $derived(Boolean(floorplan?.managed_externally));
 
+  type RoleKey = 'router' | 'switch' | 'ap' | 'panel' | 'jack' | 'host';
+  const ROLE_LAYERS: ReadonlyArray<{ id: RoleKey; label: string; color: string }> = [
+    { id: 'router', label: 'Routers', color: ROLE_COLORS.router },
+    { id: 'switch', label: 'Switches', color: ROLE_COLORS.switch },
+    { id: 'ap', label: 'Wi-Fi APs', color: ROLE_COLORS.ap },
+    { id: 'panel', label: 'Panels', color: ROLE_COLORS.panel },
+    { id: 'jack', label: 'Jacks', color: ROLE_COLORS.jack },
+    { id: 'host', label: 'Hosts', color: ROLE_COLORS.host },
+  ];
+
+  function loadStoredLayers() {
+    const defaults = {
+      roles: { router: true, switch: true, ap: true, panel: true, jack: true, host: true } as Record<RoleKey, boolean>,
+      showCables: true,
+      showWifiCoverage: false,
+      showLabels: true,
+      showDimensions: true,
+      showZones: true,
+    };
+    try {
+      const raw = window.localStorage.getItem('homenet.fp.layers');
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      return {
+        roles: { ...defaults.roles, ...(parsed.roles ?? {}) },
+        showCables: typeof parsed.showCables === 'boolean' ? parsed.showCables : defaults.showCables,
+        showWifiCoverage: typeof parsed.showWifiCoverage === 'boolean' ? parsed.showWifiCoverage : defaults.showWifiCoverage,
+        showLabels: typeof parsed.showLabels === 'boolean' ? parsed.showLabels : defaults.showLabels,
+        showDimensions: typeof parsed.showDimensions === 'boolean' ? parsed.showDimensions : defaults.showDimensions,
+        showZones: typeof parsed.showZones === 'boolean' ? parsed.showZones : defaults.showZones,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  const initialLayers = loadStoredLayers();
+
   // View state
   let editMode = $state(false);
   let syncing = $state(false);
-  let roleFilter = $state<string>('all');
+  let visibleRoles = $state<Record<RoleKey, boolean>>(initialLayers.roles);
   let scope = $state<string>('overview'); // 'overview' | building.id
   let activeOrdinal = $state<number>(0);
   let activeLevelId = $state<string | null>(null);
-  let showDimensions = $state(true);
-  let showZones = $state(true);
-  let showCables = $state(true);
+  let showDimensions = $state(initialLayers.showDimensions);
+  let showZones = $state(initialLayers.showZones);
+  let showCables = $state(initialLayers.showCables);
+  let showWifiCoverage = $state(initialLayers.showWifiCoverage);
+  let showLabels = $state(initialLayers.showLabels);
   let showOnionSkin = $state(false);
+
+  $effect(() => {
+    try {
+      window.localStorage.setItem('homenet.fp.layers', JSON.stringify({
+        roles: visibleRoles,
+        showCables,
+        showWifiCoverage,
+        showLabels,
+        showDimensions,
+        showZones,
+      }));
+    } catch {
+      // ignore storage errors
+    }
+  });
   let searchQuery = $state('');
   let sidebarTab = $state<'tree' | 'devices'>('tree');
   let highlightedRecordId = $state<string | null>(null);
@@ -355,15 +411,6 @@
     return levelById.get(target.levelId)?.path_prefix.join('.') ?? '';
   });
 
-  // Build documented cable segments between placed devices
-  type CableOverlayEdge = {
-    id: string;
-    a: Point2D;
-    b: Point2D;
-    crossLevel: boolean;
-    label: string;
-  };
-
   function resolveOwnerId(id: string): string {
     const rec = byId.get(id);
     if (!rec) return id;
@@ -373,13 +420,88 @@
     return rec.id;
   }
 
+  function itemRoleBucket(role: string): RoleKey | null {
+    const r = role.toLowerCase();
+    if (r === 'router' || r === 'switch' || r === 'ap' || r === 'panel' || r === 'jack' || r === 'host') return r;
+    return null;
+  }
+
+  const allRolesVisible = $derived(ROLE_LAYERS.every(rl => visibleRoles[rl.id]));
+
   const filteredPlacedItems = $derived.by((): PlacedItem[] => {
-    if (roleFilter === 'all') return placedItems;
     return placedItems.filter(i => {
-      const r = i.role.toLowerCase();
-      if (roleFilter === 'panel') return r === 'panel' || r === 'jack';
-      return r === roleFilter;
+      const bucket = itemRoleBucket(i.role);
+      if (bucket) return visibleRoles[bucket];
+      return allRolesVisible;
     });
+  });
+
+  const activeOverlays = $derived.by((): SitePlanOverlay[] => {
+    if (!plan) return [];
+    const list: SitePlanOverlay[] = [];
+
+    // 1. Wi-Fi AP coverage rings (honors optional per-AP sparse attr `wifi_radius_m`)
+    if (showWifiCoverage) {
+      for (const item of filteredPlacedItems) {
+        if (item.role.toLowerCase() !== 'ap') continue;
+        const rawRadius = Number(item.attrs?.wifi_radius_m ?? '');
+        const radiusM = Number.isFinite(rawRadius) && rawRadius > 0 ? Math.min(30, rawRadius) : 9;
+        list.push({
+          kind: 'radius',
+          id: `wifi-cov-${item.id}`,
+          level_id: item.level_id,
+          x_m: item.x_m,
+          y_m: item.y_m,
+          radius_m: radiusM,
+          rings: [0.48, 0.82, 1.0],
+          color: ROLE_COLORS.ap,
+          opacity: 0.16,
+          dashed: true,
+          clipToFootprint: false,
+        });
+      }
+    }
+
+    // 2. Documented cables / LLDP / uplinks via shared LinkOverlay engine (with automatic cross-floor stubs)
+    if (showCables) {
+      const seen = new Set<string>();
+      const placedById = new Map(filteredPlacedItems.map(i => [i.id, i]));
+      let idx = 0;
+      for (const link of links) {
+        if (!['cable', 'lldp', 'uplink', 'wireless'].includes(link.relation)) continue;
+        const srcId = resolveOwnerId(link.source);
+        const tgtId = resolveOwnerId(link.target);
+        if (srcId === tgtId) continue;
+        const key = [srcId, tgtId].sort().join('::');
+        if (seen.has(key)) continue;
+        const src = placedById.get(srcId);
+        const tgt = placedById.get(tgtId);
+        if (!src || !tgt) continue;
+        seen.add(key);
+        const crossLevel = src.level_id !== tgt.level_id;
+        const isWireless = link.relation === 'wireless';
+        const color = isWireless
+          ? '#0284c7'
+          : crossLevel
+            ? '#b7734c'
+            : link.relation === 'uplink'
+              ? '#4f46e5'
+              : '#1f7a8c';
+        list.push({
+          kind: 'link',
+          id: `link-${key}`,
+          from: { level_id: src.level_id, x_m: src.x_m, y_m: src.y_m, label: src.label },
+          to: { level_id: tgt.level_id, x_m: tgt.x_m, y_m: tgt.y_m, label: tgt.label },
+          color,
+          dashed: crossLevel || isWireless,
+          curve: (idx++ % 2 === 0 ? 1 : -1) * 0.42,
+          label: isWireless ? 'Wi-Fi' : undefined,
+          showCrossLevelStub: true,
+        });
+      }
+    }
+
+    return list;
   });
 
   const baseSvg = $derived.by(() => {
@@ -392,52 +514,9 @@
       showZones,
       showOnionSkin,
       highlightedZoneId,
+      overlays: activeOverlays,
       defsPrefix: 'hn',
     });
-  });
-
-  const cableOverlay = $derived.by((): CableOverlayEdge[] => {
-    if (!plan || !showCables) return [];
-    const seen = new Set<string>();
-    const out: CableOverlayEdge[] = [];
-
-    const itemWorldPos = (item: PlacedItem): Point2D | null => {
-      if (scope !== 'overview') {
-        return item.level_id === currentLevel?.id ? [item.x_m, item.y_m] : null;
-      }
-      const lvl = levelById.get(item.level_id);
-      if (!lvl) return null;
-      if (!lvl.building_id) return [item.x_m, item.y_m];
-      if (lvl.ordinal !== activeOrdinal) return null;
-      const bld = buildingById.get(lvl.building_id);
-      return bld ? localToSite([item.x_m, item.y_m], bld) : null;
-    };
-
-    const placedById = new Map(filteredPlacedItems.map(i => [i.id, i]));
-
-    for (const link of links) {
-      if (!['cable', 'lldp', 'uplink'].includes(link.relation)) continue;
-      const srcId = resolveOwnerId(link.source);
-      const tgtId = resolveOwnerId(link.target);
-      if (srcId === tgtId) continue;
-      const key = [srcId, tgtId].sort().join('::');
-      if (seen.has(key)) continue;
-      const src = placedById.get(srcId);
-      const tgt = placedById.get(tgtId);
-      if (!src || !tgt) continue;
-      const a = itemWorldPos(src);
-      const b = itemWorldPos(tgt);
-      if (!a || !b) continue;
-      seen.add(key);
-      out.push({
-        id: key,
-        a,
-        b,
-        crossLevel: src.level_id !== tgt.level_id,
-        label: `${src.label} ↔ ${tgt.label}`,
-      });
-    }
-    return out;
   });
 
   // Clusters for current view
@@ -559,10 +638,11 @@
 
   function exportSvg() {
     if (!plan) return;
-    const svg = exportSitePlanSvg(plan, placedItems, {
+    const svg = exportSitePlanSvg(plan, filteredPlacedItems, {
       levelId: scope === 'overview' ? null : currentLevel?.id ?? null,
       ordinal: activeOrdinal,
       showDimensions,
+      overlays: activeOverlays,
     });
     const blob = new Blob([svg], { type: 'image/svg+xml' });
     const url = URL.createObjectURL(blob);
@@ -863,29 +943,42 @@
           {/if}
         </div>
 
-        <div class="pill-group" aria-label="Filter device role">
-          {#each [
-            ['all', 'All'],
-            ['router', 'Routers'],
-            ['switch', 'Switches'],
-            ['ap', 'APs'],
-            ['panel', 'Panels'],
-            ['host', 'Hosts'],
-          ] as [roleId, roleLabel] (roleId)}
+        <div class="fp-layer-checks" role="group" aria-label="Device layers">
+          {#each ROLE_LAYERS as rl (rl.id)}
+            <label class="fp-toggle">
+              <input
+                type="checkbox"
+                checked={visibleRoles[rl.id]}
+                onchange={e => {
+                  visibleRoles = { ...visibleRoles, [rl.id]: e.currentTarget.checked };
+                  activeCluster = null;
+                }}
+              />
+              <span class="fp-dot-sm" style={`background:${rl.color}`}></span>
+              {rl.label}
+            </label>
+          {/each}
+          {#if !allRolesVisible}
             <button
               type="button"
-              class="pill"
-              class:active={roleFilter === roleId}
-              onclick={() => { roleFilter = roleId; activeCluster = null; }}
+              class="text-button"
+              onclick={() => {
+                visibleRoles = { router: true, switch: true, ap: true, panel: true, jack: true, host: true };
+                activeCluster = null;
+              }}
             >
-              {roleLabel}
+              Show all
             </button>
-          {/each}
+          {/if}
         </div>
 
-        <label class="fp-toggle"><input type="checkbox" bind:checked={showDimensions} /> Dimensions</label>
-        <label class="fp-toggle"><input type="checkbox" bind:checked={showZones} /> Zones</label>
+        <div class="fp-divider"></div>
+
         <label class="fp-toggle"><input type="checkbox" bind:checked={showCables} /> Cables</label>
+        <label class="fp-toggle"><input type="checkbox" bind:checked={showWifiCoverage} /> Wi-Fi coverage</label>
+        <label class="fp-toggle"><input type="checkbox" bind:checked={showLabels} /> Labels</label>
+        <label class="fp-toggle"><input type="checkbox" bind:checked={showZones} /> Zones</label>
+        <label class="fp-toggle"><input type="checkbox" bind:checked={showDimensions} /> Dimensions</label>
         {#if belowLevel}
           <label class="fp-toggle"><input type="checkbox" bind:checked={showOnionSkin} /> Below floor</label>
         {/if}
@@ -950,7 +1043,8 @@
     <div class="fp-main-split">
       <!-- Interactive Architectural Canvas -->
       <div class="fp-canvas-stage" bind:this={containerEl}>
-        <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <svg
           bind:this={svgEl}
           class="fp-svg"
@@ -970,29 +1064,8 @@
           <rect x={view.x - 40} y={view.y - 40} width={view.w + 80} height={view.h + 80} fill="#f9f9f5" />
           <rect x={-10} y={-10} width={plan.site.width_m + 30} height={plan.site.height_m + 30} fill="url(#hn-grid-lg)" />
 
-          <!-- Shared architectural base map (lot, buildings, lower-roof hatches, rooms, fixtures, walls) -->
+          <!-- Shared architectural base map + overlays (lot, buildings, rooms, Wi-Fi coverage rings, walls, cables) -->
           {@html baseSvg}
-
-          <!-- Documented cable paths overlay -->
-          {#each cableOverlay as edge (edge.id)}
-            {@const mx = (edge.a[0] + edge.b[0]) / 2}
-            {@const my = (edge.a[1] + edge.b[1]) / 2}
-            {@const dx = edge.b[0] - edge.a[0]}
-            {@const dy = edge.b[1] - edge.a[1]}
-            {@const len = Math.max(0.01, Math.hypot(dx, dy))}
-            {@const bend = Math.min(1.4, len * 0.16)}
-            {@const cx = mx - (dy / len) * bend}
-            {@const cy = my + (dx / len) * bend}
-            <path
-              d={`M ${edge.a[0].toFixed(3)} ${edge.a[1].toFixed(3)} Q ${cx.toFixed(3)} ${cy.toFixed(3)} ${edge.b[0].toFixed(3)} ${edge.b[1].toFixed(3)}`}
-              fill="none"
-              stroke={edge.crossLevel ? '#b7734c' : '#1f7a8c'}
-              stroke-width={scope === 'overview' ? 0.08 : 0.055}
-              stroke-opacity="0.72"
-              stroke-dasharray={edge.crossLevel ? '0.22 0.14' : undefined}
-              pointer-events="none"
-            />
-          {/each}
 
           <!-- Placed device pins & co-located stack badges -->
           {#each visibleClusters as entry (entry.cluster.id)}
@@ -1029,7 +1102,7 @@
               {/if}
 
               <!-- Crisp pill label under pin -->
-              {#if view.w <= 36}
+              {#if (showLabels && view.w <= 36) || isHi}
                 {@const pillText = isStack ? `${cluster.items.length} stacked` : primary.label.slice(0, 18)}
                 {@const pillW = Math.max(1.2, pillText.length * (r * 0.44) + r * 0.9)}
                 {@const pillH = r * 1.15}

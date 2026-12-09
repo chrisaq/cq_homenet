@@ -623,6 +623,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 }
 .fp-drawer-path { font-size: 13px; font-weight: 650; color: #164b45; overflow-wrap: anywhere; }
 .fp-drawer-meta { font-size: 12px; }
+.fp-layer-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+@keyframes sp-pulse {
+  0%, 100% { opacity: 0.88; }
+  50% { opacity: 0.28; }
+}
+.sp-pulse { animation: sp-pulse 1.8s ease-in-out infinite; }
 
 @media (max-width: 1020px) {
   .fp-main-split { grid-template-columns: 1fr; }
