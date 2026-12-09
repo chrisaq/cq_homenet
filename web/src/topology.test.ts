@@ -189,6 +189,40 @@ describe('buildPhysicalBackbone & buildPatchPanelViews', () => {
     assert.ok(graph.edges.some(e => e.source === ext.id && e.target === modem.id));
     assert.ok(graph.edges.some(e => e.source === modem.id && e.target === router.id));
   });
+
+  it('infers link status and speed for unpolled AP ports from active cabled switch ports, not planned cables', () => {
+    const hasivo = entry('device:hasivo', 'device', 'hasivo-dc', {}, { role: 'switch' });
+    const hasivoP2 = entry('port:hasivo/2', 'port', '2', { device: hasivo.id }, { port_number: 2, status: 'Link Up', speed_mbps: 2500 });
+    const hasivoP3 = entry('port:hasivo/3', 'port', '3', { device: hasivo.id }, { port_number: 3, status: 'Link Up', speed_mbps: 2500 });
+    const apActive = entry('device:u7-livingroom', 'device', 'u7-livingroom', {}, { role: 'ap' });
+    const apActiveEth = entry('port:u7-livingroom/eth0', 'port', 'eth0', { device: apActive.id }, {});
+    const apPlanned = entry('device:u7-planned', 'device', 'u7-planned', {}, { role: 'ap' });
+    const apPlannedEth = entry('port:u7-planned/eth0', 'port', 'eth0', { device: apPlanned.id }, {});
+    const testRecords = [hasivo, hasivoP2, hasivoP3, apActive, apActiveEth, apPlanned, apPlannedEth];
+    const testLinks: Link[] = [
+      { id: 'c:active', source: hasivoP2.id, target: apActiveEth.id, relation: 'cable', record_id: 'c:active', status: 'documented' },
+      { id: 'c:planned', source: hasivoP3.id, target: apPlannedEth.id, relation: 'cable', record_id: 'c:planned', status: 'planned' },
+    ];
+
+    const groups = buildSwitchPortViews(testRecords, testLinks, []);
+    const activeGroup = groups.find(g => g.device.id === apActive.id)!;
+    assert.equal(activeGroup.upCount, 1);
+    assert.equal(activeGroup.totalCount, 1);
+    assert.equal(activeGroup.ports[0].status, 'up');
+    assert.equal(activeGroup.ports[0].statusInferred, true);
+    assert.equal(activeGroup.ports[0].speedMbps, 2500);
+    assert.equal(activeGroup.ports[0].speedLabel, '2.5G');
+
+    const plannedGroup = groups.find(g => g.device.id === apPlanned.id)!;
+    assert.equal(plannedGroup.upCount, 0);
+    assert.equal(plannedGroup.ports[0].status, 'unknown');
+    assert.equal(plannedGroup.ports[0].statusInferred, false);
+
+    const graph = buildPhysicalBackbone(testRecords, testLinks, []);
+    const activeNode = graph.nodes.find(n => n.id === apActive.id)!;
+    assert.equal(activeNode.linkState, 'up');
+    assert.ok(activeNode.meta.includes('1/1 ports up'));
+  });
 });
 
 describe('buildLogicalArchitecture & buildVlanSwitchMatrix', () => {

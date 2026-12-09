@@ -40,6 +40,7 @@ export type SwitchPortItem = {
   portNumber: number | null;
   displayName: string;
   status: 'up' | 'down' | 'unknown';
+  statusInferred?: boolean;
   speedMbps: number | null;
   speedLabel: string;
   pvid: number | null;
@@ -142,6 +143,31 @@ export function parseLinkState(raw: unknown): 'up' | 'down' | 'unknown' {
   return 'unknown';
 }
 
+function parseSpeedMbps(raw: unknown): number | null {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function effectivePortLink(
+  port: Entry,
+  farPort?: Entry | null,
+  planned = false,
+): { status: 'up' | 'down' | 'unknown'; speedMbps: number | null; inferred: boolean } {
+  const ownStatus = parseLinkState(port.data.status);
+  const ownSpeed = parseSpeedMbps(port.data.speed_mbps);
+  if (ownStatus === 'unknown' && farPort && !planned) {
+    const peerStatus = parseLinkState(farPort.data.status);
+    if (peerStatus !== 'unknown') {
+      const peerSpeed = peerStatus === 'up' ? parseSpeedMbps(farPort.data.speed_mbps) : null;
+      return { status: peerStatus, speedMbps: ownSpeed ?? peerSpeed, inferred: true };
+    }
+  }
+  if (ownStatus === 'up' && ownSpeed == null && farPort && !planned && parseLinkState(farPort.data.status) === 'up') {
+    return { status: ownStatus, speedMbps: parseSpeedMbps(farPort.data.speed_mbps), inferred: false };
+  }
+  return { status: ownStatus, speedMbps: ownSpeed, inferred: false };
+}
+
 function speedTier(speedMbps: number | null, planned: boolean): MapEdge['tier'] {
   if (planned) return 'planned';
   if (speedMbps == null || speedMbps <= 0) return '1g';
@@ -185,7 +211,7 @@ function prefixMatch(ip: string, cidr: string) {
   return (value[1] >> shift) === (network[1] >> shift) ? bits : -1;
 }
 
-function buildCableAdjacency(links: Link[], includePlanned = false) {
+export function buildCableAdjacency(links: Link[], includePlanned = false) {
   const adj = new Map<string, Array<{ to: string; link: Link }>>();
   for (const link of links) {
     if (!includePlanned && link.status === 'planned') continue;
@@ -199,7 +225,7 @@ function buildCableAdjacency(links: Link[], includePlanned = false) {
   return adj;
 }
 
-function tracePortToFarDevice(startPortId: string, byId: Map<string, Entry>, adj: Map<string, Array<{ to: string; link: Link }>>) {
+export function tracePortToFarDevice(startPortId: string, byId: Map<string, Entry>, adj: Map<string, Array<{ to: string; link: Link }>>) {
   const startPort = byId.get(startPortId);
   const startDeviceId = startPort?.refs.device;
   if (!startPort || !startDeviceId) return null;
@@ -410,16 +436,6 @@ export function buildPhysicalBackbone(
     if (devId) hostCountByDevice.set(devId, (hostCountByDevice.get(devId) ?? 0) + 1);
   }
 
-  // Count ports up/total per device
-  const portStats = new Map<string, { up: number; total: number }>();
-  for (const port of activeRecords) {
-    if (port.kind !== 'port' || !port.refs.device) continue;
-    const stat = portStats.get(port.refs.device) ?? { up: 0, total: 0 };
-    stat.total += 1;
-    if (parseLinkState(port.data.status) === 'up') stat.up += 1;
-    portStats.set(port.refs.device, stat);
-  }
-
   // Collapse device-to-device cable paths (including through patch panel/jacks)
   const adj = buildCableAdjacency(links, true);
   type RawLink = {
@@ -428,12 +444,14 @@ export function buildPhysicalBackbone(
   };
   const seenPairs = new Set<string>();
   const rawLinks: RawLink[] = [];
+  const activePeerPort = new Map<string, Entry>();
   for (const port of activeRecords) {
     if (port.kind !== 'port' || !port.refs.device || !adj.has(port.id)) continue;
     const aDev = byId.get(port.refs.device);
     if (!aDev || aDev.kind !== 'device') continue;
     const found = tracePortToFarDevice(port.id, byId, adj);
     if (!found || found.farDevice.kind !== 'device') continue;
+    if (!found.planned) activePeerPort.set(port.id, found.farPort);
     const pairKey = [port.id, found.farPort.id].sort().join('<->');
     if (seenPairs.has(pairKey)) continue;
     seenPairs.add(pairKey);
@@ -442,6 +460,17 @@ export function buildPhysicalBackbone(
       hops: found.hops, cableId: found.cableId, planned: found.planned,
       speedMbps: negotiatedSpeed(port, found.farPort),
     });
+  }
+
+  // Count ports up/total per device (inferring link state from an active cabled peer when a port itself is unpolled)
+  const portStats = new Map<string, { up: number; total: number }>();
+  for (const port of activeRecords) {
+    if (port.kind !== 'port' || !port.refs.device) continue;
+    const stat = portStats.get(port.refs.device) ?? { up: 0, total: 0 };
+    stat.total += 1;
+    const linkInfo = effectivePortLink(port, activePeerPort.get(port.id), false);
+    if (linkInfo.status === 'up') stat.up += 1;
+    portStats.set(port.refs.device, stat);
   }
 
   // Compute BFS depth starting from router(s) so edges always orient top-down:
@@ -745,14 +774,12 @@ export function buildSwitchPortViews(records: Entry[], links: Link[], sightings:
     if (!devicePorts.length && !apClients.length) continue;
 
     const ports: SwitchPortItem[] = devicePorts.map(port => {
-      const status = parseLinkState(port.data.status);
-      const speedNum = Number(port.data.speed_mbps);
-      const speedMbps = Number.isFinite(speedNum) && speedNum > 0 ? speedNum : null;
       const pvidRaw = Number(port.data.pvid);
       const pvid = Number.isInteger(pvidRaw) && pvidRaw > 0 ? pvidRaw : null;
       const untagged = Array.isArray(port.data.untagged) ? port.data.untagged.map(Number).filter(Number.isFinite) : [];
       const tagged = Array.isArray(port.data.tagged) ? port.data.tagged.map(Number).filter(Number.isFinite) : [];
       const found = tracePortToFarDevice(port.id, byId, adj);
+      const { status, speedMbps, inferred } = effectivePortLink(port, found?.farPort, found?.planned ?? false);
       const uplinkTarget = found ? {
         device: found.farDevice,
         port: found.farPort,
@@ -766,6 +793,7 @@ export function buildSwitchPortViews(records: Entry[], links: Link[], sightings:
         portNumber: typeof port.data.port_number === 'number' ? port.data.port_number : (/^\d+$/.test(port.name) ? Number(port.name) : null),
         displayName: port.name,
         status,
+        statusInferred: inferred,
         speedMbps,
         speedLabel: formatSpeed(speedMbps),
         pvid,

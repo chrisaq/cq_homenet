@@ -76,7 +76,7 @@
     editingPortId = portId;
     editingReplace = replace;
     targetQuery = '';
-    targetEndpointId = '';
+    targetEndpointId = replace ? (directCableByPort.get(portId)?.otherId ?? '') : '';
     cableStatus = 'documented';
   }
 
@@ -175,7 +175,7 @@
             class="port-tile {speedClass(port)}"
             class:is-uplink={Boolean(port.uplinkTarget || directCableByPort.has(port.port.id))}
             class:is-chosen={selectedId === port.port.id}
-            title="{port.displayName}: {port.status}{port.speedLabel ? ' · ' + port.speedLabel : ''}{port.uplinkTarget ? ' → ' + port.uplinkTarget.device.name : ''}"
+            title="{port.displayName}: {port.status}{port.speedLabel ? ' · ' + port.speedLabel : ''}{port.statusInferred && port.uplinkTarget ? ' (from peer ' + port.uplinkTarget.device.name + ')' : ''}{port.uplinkTarget ? ' → ' + port.uplinkTarget.device.name : ''}"
             onclick={() => onOpen(port.port.id)}
           >
             <span class="port-num">{port.portNumber ?? port.displayName}</span>
@@ -196,7 +196,10 @@
               <tr class:row-highlight={selectedId === port.port.id || port.hosts.some(h => h.host.id === selectedId)}>
                 <td><button type="button" class="text-button mono" onclick={() => onOpen(port.port.id)}>{port.displayName}</button></td>
                 <td>
-                  <span class="tag status-{port.status === 'up' ? 'ok' : port.status === 'down' ? 'error' : 'neutral'}">
+                  <span
+                    class="tag status-{port.status === 'up' ? 'ok' : port.status === 'down' ? 'error' : 'neutral'}"
+                    title={port.statusInferred && port.uplinkTarget ? `Observed from peer ${port.uplinkTarget.device.name}${port.uplinkTarget.port ? ' (' + port.uplinkTarget.port.name + ')' : ''}` : undefined}
+                  >
                     {port.status === 'up' ? (port.speedLabel || 'Up') : port.status}
                   </span>
                 </td>

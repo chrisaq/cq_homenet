@@ -3,7 +3,7 @@
     api, date, display, EDITABLE_KINDS, labelOf, PHYSICAL_KINDS, title,
     type Entry, type Link, type Sighting, type Sort, type Viewer,
   } from '../api';
-  import { compareValues } from '../topology';
+  import { buildCableAdjacency, compareValues, effectivePortLink, formatSpeed, tracePortToFarDevice } from '../topology';
 
   let {
     current, all, byId, links, sightings, viewer, canGoBack,
@@ -89,6 +89,37 @@
   const children = $derived(current.kind === 'device' || current.kind === 'panel'
     ? all.filter(row => row.refs.device === current.id || row.refs.panel === current.id) : []);
 
+  const cableAdj = $derived.by(() => buildCableAdjacency(links, true));
+
+  function childPortSummary(child: Entry): { statusText: string; peerId: string | null; peerLabel: string } {
+    if (child.kind !== 'port') {
+      return {
+        statusText: child.data.status == null ? 'Unknown' : display(child.data.status),
+        peerId: null,
+        peerLabel: '—',
+      };
+    }
+    const traced = child.refs.device ? tracePortToFarDevice(child.id, byId, cableAdj) : null;
+    const directLink = links.find(w => w.relation === 'cable' && w.status !== 'planned' && (w.source === child.id || w.target === child.id));
+    const directOtherId = directLink ? (directLink.source === child.id ? directLink.target : directLink.source) : null;
+    const peerId = traced?.farPort.id ?? directOtherId;
+    const peerLabel = peerId ? label(peerId) : '—';
+    const linkInfo = effectivePortLink(child, traced?.farPort, traced?.planned ?? false);
+    let statusText: string;
+    if (child.data.status != null && String(child.data.status).trim() !== '') {
+      const spd = formatSpeed(linkInfo.speedMbps);
+      statusText = spd && linkInfo.status === 'up' ? `${display(child.data.status)} · ${spd}` : display(child.data.status);
+    } else if (linkInfo.inferred) {
+      const spd = formatSpeed(linkInfo.speedMbps);
+      statusText = linkInfo.status === 'up'
+        ? (spd ? `Up · ${spd} (peer)` : 'Up (peer)')
+        : `${title(linkInfo.status)} (peer)`;
+    } else {
+      statusText = 'Unknown';
+    }
+    return { statusText, peerId, peerLabel };
+  }
+
   // Dual-side pass-through awareness for patch panel ports and wall jacks
   const isPassThroughEndpoint = $derived(
     (current.kind === 'port' && Boolean(current.refs.panel)) || current.kind === 'jack',
@@ -164,7 +195,14 @@
     }
     connectSide = side;
     connectReplace = replace;
-    connectTarget = '';
+    const existingTarget = !replace
+      ? ''
+      : side === 'single'
+        ? (singlePortCable?.otherId ?? '')
+        : side === 'front'
+          ? (sidePair?.frontCable?.otherId ?? '')
+          : (sidePair?.rearCable?.otherId ?? '');
+    connectTarget = existingTarget;
     connectQuery = '';
   }
 
@@ -304,7 +342,7 @@
         <table>
           <thead>
             <tr>
-              {#each ['Name', 'Type', 'Status'] as col, index}
+              {#each ['Name', 'Type', 'Status', 'Connected to'] as col, index}
                 <th aria-sort={portSort?.column === index ? (portSort.descending ? 'descending' : 'ascending') : 'none'}>
                   <button class="text-button" type="button" onclick={() => nextSort(index)}>
                     {col}{portSort?.column === index ? (portSort.descending ? ' ↓' : ' ↑') : ''}
@@ -314,11 +352,22 @@
             </tr>
           </thead>
           <tbody>
-            {#each sorted(children, portSort ?? { column: 0, descending: false }, child => [child.data.port_number ?? child.name, child.kind, child.data.status]) as child (child.id)}
+            {#each sorted(children, portSort ?? { column: 0, descending: false }, child => {
+              const summary = childPortSummary(child);
+              return [child.data.port_number ?? child.name, child.kind, summary.statusText, summary.peerLabel];
+            }) as child (child.id)}
+              {@const summary = childPortSummary(child)}
               <tr>
                 <td><button class="text-button" type="button" onclick={() => onOpen(child.id)}>{child.name}</button></td>
                 <td>{display(child.data.side || child.data.medium || child.kind)}</td>
-                <td>{child.data.status == null ? 'Unknown' : display(child.data.status)}</td>
+                <td>{summary.statusText}</td>
+                <td>
+                  {#if summary.peerId}
+                    <button class="text-button" type="button" onclick={() => onOpen(summary.peerId!)}>{summary.peerLabel}</button>
+                  {:else}
+                    <span class="muted">—</span>
+                  {/if}
+                </td>
               </tr>
             {/each}
           </tbody>
