@@ -54,6 +54,17 @@
   const label = (id: string) => labelOf(byId, id);
   const isPhysical = $derived((PHYSICAL_KINDS as readonly string[]).includes(current.kind));
   const isEditable = $derived((EDITABLE_KINDS as readonly string[]).includes(current.kind));
+  const hasCollectorLayer = $derived(
+    !['local', 'wiki'].includes(current.dataset)
+      || current.alternatives.some(alt => !['local', 'wiki'].includes((alt as Entry).dataset ?? '')),
+  );
+  const hasLocalLayer = $derived(
+    current.dataset === 'local'
+      || current.alternatives.some(alt => (alt as Entry).dataset === 'local'),
+  );
+  const canDeleteRecord = $derived(
+    isEditable && ((!hasCollectorLayer && ['local', 'wiki'].includes(current.dataset)) || hasLocalLayer),
+  );
   const identifiedMacs = $derived(Array.isArray(current.data.identified_macs)
     ? current.data.identified_macs.filter((m): m is string => typeof m === 'string') : []);
 
@@ -540,12 +551,15 @@
   {#if viewer.role === 'admin' && isEditable}
     <div class="form-actions">
       <button class="primary" type="button" onclick={() => onEdit(current)}>Edit local inventory</button>
-      {#if current.dataset === 'local'}
+      {#if canDeleteRecord}
         <button class="light" type="button" onclick={() => onRun(async () => {
-          if (!confirm('Delete this local record?')) return;
+          const promptText = hasCollectorLayer
+            ? 'Remove local edits and revert to collected data?'
+            : `Delete "${current.name}" from inventory?`;
+          if (!confirm(promptText)) return;
           await api('/inventory/' + current.id, 'DELETE');
           await onDeleted();
-        })}>Delete local record</button>
+        })}>{hasCollectorLayer ? 'Remove local edits' : 'Delete record'}</button>
       {/if}
     </div>
   {/if}

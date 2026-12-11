@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from homenet_tools.models import Capture
 
-from . import floorplan, review, store
+from . import floorplan, oui, review, store
 from .store import Entry, Kind, Record
 
 passwords = PasswordHash.recommended()
@@ -108,10 +108,21 @@ class Sighting(BaseModel):
     id: str
     scope: str
     mac: str
+    vendor: str | None = None
+    locally_administered: bool = False
     last_seen: str
     host_id: str | None
     candidates: list[str]
     evidence: list[Evidence]
+
+
+class OuiLookup(BaseModel):
+    query: str
+    prefix: str
+    mac: str | None = None
+    vendor: str | None = None
+    locally_administered: bool = False
+    multicast: bool = False
 
 
 class Source(BaseModel):
@@ -318,6 +329,14 @@ def sightings(unidentified: bool = False) -> list[Sighting]:
     with store.connect() as db:
         rows = store.host_sightings(db, store.entries(db))
         return [row for row in rows if not unidentified or not row["host_id"]]
+
+
+@app.get("/api/v1/oui/lookup", dependencies=[Depends(identity)])
+def oui_lookup(q: str = Query(..., min_length=6, max_length=64)) -> OuiLookup:
+    try:
+        return OuiLookup(**oui.lookup(q))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @app.get("/api/v1/inventory", dependencies=[Depends(identity)])
@@ -663,19 +682,27 @@ def unlink_identified_mac(identifier: str, mac: str, user: Identity = Depends(ad
 @app.delete("/api/v1/inventory/{identifier:path}")
 def remove(identifier: str, user: Identity = Depends(admin)):
     with store.connect(write=True) as db:
-        row = db.execute("SELECT payload FROM records WHERE dataset='local' AND id=?", (identifier,)).fetchone()
-        if not row:
-            raise HTTPException(404, "Local record not found")
+        local_row = db.execute("SELECT payload FROM records WHERE dataset='local' AND id=?", (identifier,)).fetchone()
+        wiki_row = db.execute("SELECT payload FROM records WHERE dataset='wiki' AND id=?", (identifier,)).fetchone()
+        has_collector = db.execute(
+            "SELECT 1 FROM records WHERE dataset NOT IN ('local', 'wiki') AND id=?", (identifier,),
+        ).fetchone()
+        if local_row and has_collector:
+            db.execute("DELETE FROM records WHERE dataset='local' AND id=?", (identifier,))
+            store.audit(db, user.username, "remove", identifier, local_row["payload"])
+            return {"status": "ok"}
+        target_row = local_row or wiki_row
+        if not target_row or has_collector:
+            raise HTTPException(404, "Local or wiki record not found")
+        if store.raw_record(target_row).kind not in store.LOCAL_KINDS:
+            raise HTTPException(422, "This record kind cannot be deleted")
         rows = store.entries(db)
-        has_fallback = db.execute(
-            "SELECT 1 FROM records WHERE dataset<>'local' AND id=?", (identifier,)).fetchone()
-        if not has_fallback and any(identifier in item.refs.values() for item in rows):
+        if any(identifier in item.refs.values() for item in rows):
             raise HTTPException(409, "Record still has references")
-        db.execute("DELETE FROM records WHERE dataset='local' AND id=?", (identifier,))
-        if not has_fallback:
-            db.execute("DELETE FROM physical_locations WHERE record_id=?", (identifier,))
-            db.execute("DELETE FROM device_placements WHERE record_id=?", (identifier,))
-        store.audit(db, user.username, "remove", identifier, row["payload"])
+        db.execute("DELETE FROM records WHERE dataset IN ('local', 'wiki') AND id=?", (identifier,))
+        db.execute("DELETE FROM physical_locations WHERE record_id=?", (identifier,))
+        db.execute("DELETE FROM device_placements WHERE record_id=?", (identifier,))
+        store.audit(db, user.username, "remove", identifier, target_row["payload"])
     return {"status": "ok"}
 
 

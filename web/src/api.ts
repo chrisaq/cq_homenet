@@ -8,7 +8,24 @@ export type Entry = RecordItem & { dataset: string; updated_at: string; location
 export type Source = { id: string; status: string; attempted_at: string | null; collected_at: string | null; detail: string | null; coverage: string | null };
 export type Link = { id: string; source: string; target: string; relation: string; status: string; record_id: string };
 export type Evidence = { dataset: string; method: string; ip: string | null; name: string | null; attachment: string | null; vlan: number | null; last_seen: string; active: boolean };
-export type Sighting = { id: string; mac: string; host_id: string | null; candidates: string[]; last_seen: string; evidence: Evidence[] };
+export type Sighting = {
+  id: string;
+  mac: string;
+  vendor?: string | null;
+  locally_administered?: boolean;
+  host_id: string | null;
+  candidates: string[];
+  last_seen: string;
+  evidence: Evidence[];
+};
+export type OuiLookup = {
+  query: string;
+  prefix: string;
+  mac: string | null;
+  vendor: string | null;
+  locally_administered: boolean;
+  multicast: boolean;
+};
 export type Snapshot = { as_of: string; records: Entry[]; sources: Source[]; sightings: Sighting[]; topology: { nodes: Entry[]; edges: Link[] } };
 export type Viewer = { username: string; role: 'admin' | 'viewer' };
 export type Sort = { column: number; descending: boolean } | null;

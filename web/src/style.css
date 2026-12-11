@@ -666,6 +666,41 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 }
 .sp-pulse { animation: sp-pulse 1.8s ease-in-out infinite; }
 
+/* Unidentified hosts & MAC OUI lookup */
+.oui-lookup-card { margin-bottom: 14px; padding: 12px 16px; display: grid; gap: 8px; }
+.oui-lookup-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.oui-lookup-title { font-size: 13px; font-weight: 650; color: #2b454f; white-space: nowrap; }
+.oui-lookup-bar input {
+  flex: 1; min-width: 220px; max-width: 360px; padding: 7px 10px;
+  border: 1px solid var(--border); border-radius: 7px; font-size: 13px; background: #fbfdfd;
+}
+.oui-lookup-result {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 13px; padding: 8px 10px; border-radius: 7px; background: #f4f8f9;
+}
+.unknown-table td { vertical-align: top; }
+.unknown-row-historical { opacity: 0.78; }
+.unknown-identity { display: grid; gap: 4px; }
+.unknown-name-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.unknown-mac-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; }
+.unknown-hint { font-style: italic; color: #36525c; }
+.unknown-vendor { font-weight: 520; color: #1f3c46; }
+.unknown-net-cell, .unknown-loc-cell { display: grid; gap: 5px; }
+.unknown-ip-list, .unknown-loc-list, .unknown-source-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.unknown-loc-btn { cursor: pointer; background: #edf5f7; border: 1px solid #d4e4e8; }
+.unknown-loc-btn:hover { background: #dff0f3; border-color: #9dc5cf; }
+.unknown-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.unknown-id-btn { padding: 5px 11px; font-size: 12.5px; }
+.unknown-detail-row td { background: #f7fafb; padding: 12px 16px; }
+.unknown-detail-box { border: 1px solid var(--border); border-radius: 8px; background: #fff; overflow: hidden; }
+.unknown-detail-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; border-bottom: 1px solid var(--border-subtle); background: #f8fbfc; font-size: 12.5px;
+}
+.unknown-evidence-subtable { width: 100%; font-size: 12.5px; }
+.unknown-evidence-subtable th, .unknown-evidence-subtable td { padding: 6px 10px; }
+.claim-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; color: #36505a; }
+
 @media (max-width: 1020px) {
   .fp-main-split { grid-template-columns: 1fr; }
   .fp-sidebar { border-left: none; border-top: 1px solid var(--border); max-height: 300px; }

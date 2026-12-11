@@ -10,15 +10,16 @@
   import RecordEditor from './components/RecordEditor.svelte';
   import SourcesView from './components/SourcesView.svelte';
   import SwitchPortsView from './components/SwitchPortsView.svelte';
+  import UnidentifiedHostsView from './components/UnidentifiedHostsView.svelte';
   import VlanHostsView from './components/VlanHostsView.svelte';
   import VlanMatrixView from './components/VlanMatrixView.svelte';
   import {
     buildLogicalArchitecture, buildPatchPanelViews, buildPhysicalBackbone,
-    buildSwitchPortViews, buildVlanSwitchMatrix, compareValues, vlanColor,
+    buildSwitchPortViews, buildVlanSwitchMatrix, summarizeUnidentifiedSightings, vlanColor,
   } from './topology';
   import {
     api, ApiError, date, display, PHYSICAL_KINDS, statusTone, title,
-    type Entry, type RecordItem, type Sighting, type Snapshot, type Sort, type Viewer,
+    type Entry, type RecordItem, type Sighting, type Snapshot, type Viewer,
   } from './api';
 
   const sections = [
@@ -68,7 +69,6 @@
   let claimName = $state('');
   let firewallImport = $state(false);
   let importText = $state('');
-  let unknownSort: Sort = $state(null);
   let focusRequest = $state(0);
   let drawerEl: HTMLElement | undefined = $state();
 
@@ -76,17 +76,10 @@
   const byId = $derived(new Map(all.map(item => [item.id, item])));
   const current = $derived(selected ? byId.get(selected) : undefined);
   const unknown = $derived.by(() => snapshot?.sightings.filter(item => !item.host_id) ?? []);
-  const unknownRows = $derived.by(() => {
-    if (!unknownSort) return unknown;
-    return [...unknown].sort((a, b) => {
-      const av = [a.mac, a.evidence[0]?.method, a.last_seen][unknownSort!.column];
-      const bv = [b.mac, b.evidence[0]?.method, b.last_seen][unknownSort!.column];
-      return compareValues(av, bv) * (unknownSort!.descending ? -1 : 1);
-    });
-  });
   const links = $derived.by(() => snapshot?.topology.edges ?? []);
   const mapRecords = $derived.by(() => snapshot?.topology.nodes ?? []);
   const sightings = $derived.by(() => snapshot?.sightings ?? []);
+  const unknownSummary = $derived.by(() => summarizeUnidentifiedSightings(sightings, mapRecords, links));
   const egress = $derived(mapRecords.filter(row => row.kind === 'egress'));
   const egressSource = $derived.by(() => snapshot?.sources.find(source => source.id === 'opnsense:egress'));
   const issues = $derived.by(() => snapshot?.sources.filter(source => ['error', 'unsupported', 'stale', 'partial'].includes(source.status)) ?? []);
@@ -238,7 +231,9 @@
   function beginClaim(item: Sighting) {
     claim = item;
     claimHost = item.candidates.length === 1 ? item.candidates[0] : '';
-    claimName = item.evidence.find(row => row.name)?.name ?? '';
+    claimName = item.evidence
+      .map(row => (row.name ?? '').trim())
+      .find(n => n && n !== '*' && n !== '?') ?? '';
     draft = null;
     firewallImport = false;
     error = '';
@@ -570,37 +565,13 @@
           {/if}
           <InventoryTable sectionId={section.id} kinds={section.kinds} {all} {byId} onOpen={open} />
         {:else if section.id === 'unknown'}
-          <section class="card table-card">
-            <header><h2>Unidentified clients <span class="muted">({unknownRows.length})</span></h2></header>
-            <div class="scroll">
-              <table>
-                <thead>
-                  <tr>
-                    {#each ['MAC address', 'Last evidence', 'Last seen'] as col, index}
-                      <th aria-sort={unknownSort?.column === index ? (unknownSort.descending ? 'descending' : 'ascending') : 'none'}>
-                        <button class="text-button" type="button" onclick={() => {
-                          unknownSort = { column: index, descending: unknownSort?.column === index && !unknownSort.descending };
-                        }}>{col}{unknownSort?.column === index ? (unknownSort.descending ? ' ↓' : ' ↑') : ''}</button>
-                      </th>
-                    {/each}
-                    {#if viewer.role === 'admin'}<th>Identity</th>{/if}
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each unknownRows as item (item.id)}
-                    <tr>
-                      <td class="mono">{item.mac}</td>
-                      <td>{item.evidence.map(row => [row.method + (row.active ? '' : ' (historical)'), row.ip, row.attachment && (byId.get(row.attachment)?.name || row.attachment)].filter(Boolean).join(' · ')).join(' / ')}</td>
-                      <td>{date(item.last_seen)}</td>
-                      {#if viewer.role === 'admin'}<td><button type="button" class="text-button" onclick={() => beginClaim(item)}>Identify</button></td>{/if}
-                    </tr>
-                  {:else}
-                    <tr><td colspan={viewer.role === 'admin' ? 4 : 3} class="empty">No unidentified clients have been observed.</td></tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <UnidentifiedHostsView
+            rows={unknownSummary}
+            {byId}
+            {viewer}
+            onIdentify={beginClaim}
+            onOpen={open}
+          />
         {:else}
           <SourcesView sources={snapshot?.sources ?? []} {viewer} onRun={run} />
         {/if}
@@ -633,16 +604,23 @@
             />
           {/key}
         {:else if claim}
+          <div class="claim-meta">
+            {#if claim.vendor}
+              <span>Producer: <strong>{claim.vendor}</strong></span>
+            {:else if claim.locally_administered}
+              <span class="tag status-warn">Randomized / Private MAC</span>
+            {/if}
+          </div>
           <form onsubmit={event => { event.preventDefault(); void run(async () => {
             if (!claim) return;
             await api('/sightings/' + claim.id + '/identify', 'POST', { host_id: claimHost || null, name: claimName || null });
             claim = null; await reload(); notice = 'Host identified.';
           }); }}>
-            <label>Link to existing host
+            <label>Link to existing host or device
               <select bind:value={claimHost}>
-                <option value="">Create a host</option>
-                {#each all.filter(row => ['host', 'device'].includes(row.kind)) as row (row.id)}
-                  <option value={row.id}>{row.name}</option>
+                <option value="">Create a new host</option>
+                {#each all.filter(row => ['host', 'device'].includes(row.kind) && !row.data.retired).sort((a, b) => a.name.localeCompare(b.name)) as row (row.id)}
+                  <option value={row.id}>{row.name} ({title(row.kind)})</option>
                 {/each}
               </select>
             </label>
@@ -667,7 +645,7 @@
             onReload={reload} onRun={run} onNotice={msg => { notice = msg; }}
             onShowOnMap={showHostOnMap}
             onShowOnFloorPlan={showOnFloorPlan}
-            onDeleted={async () => { closeDrawer(); await reload(); notice = 'Local record deleted.'; }}
+            onDeleted={async () => { closeDrawer(); await reload(); notice = 'Record deleted.'; }}
           />
         {/if}
       </aside>

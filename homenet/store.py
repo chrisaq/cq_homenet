@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import Field
 
 from homenet_tools.models import ID, Kind, Observation, Record, digest, key, normalized_mac, record
+from . import oui
 
 PHYSICAL_KINDS = {"host", "device", "panel", "port", "jack"}
 
@@ -312,6 +313,8 @@ def host_sightings(db, rows):
         evidence = {**json.loads(row["payload"]), "first_seen": row["first_seen"],
                     "last_seen": row["last_seen"]}
         group = groups.setdefault(k, {"id": digest(":".join(k)), "scope": k[0], "mac": k[1],
+                                     "vendor": oui.lookup_vendor(k[1]),
+                                     "locally_administered": oui.is_locally_administered(k[1]),
                                      "last_seen": row["last_seen"], "evidence": []})
         evidence["attachment"] = controller_ids.get(evidence["attachment"], evidence["attachment"])
         dataset = evidence["dataset"]

@@ -8,6 +8,7 @@ import {
   buildVlanSwitchMatrix,
   compareValues,
   hostPlacement,
+  summarizeUnidentifiedSightings,
 } from './topology.ts';
 import type { Entry, Link, Sighting } from './api.ts';
 
@@ -254,5 +255,65 @@ describe('buildLogicalArchitecture & buildVlanSwitchMatrix', () => {
     assert.equal(row11.bySwitch.get(sw.id)?.tagged.length, 1);
     const row1 = matrix.rows.find(r => r.tag === 1);
     assert.equal(row1?.bySwitch.get(sw.id)?.untagged.length, 1);
+  });
+
+  it('summarizes unidentified sightings with trunk filtering, vendor info, and hint detection', () => {
+    const sw1 = entry('device:sw1', 'device', 'sw1', {}, { role: 'switch' });
+    const sw2 = entry('device:sw2', 'device', 'sw2', {}, { role: 'switch' });
+    const ap1 = entry('device:ap1', 'device', 'u7-livingroom', {}, { role: 'ap' });
+    const pTrunk1 = entry('port:sw1/6', 'port', '6', { device: sw1.id }, { port_number: 6 });
+    const pTrunk2 = entry('port:sw2/6', 'port', '6', { device: sw2.id }, { port_number: 6 });
+    const pAp = entry('port:sw1/2', 'port', '2', { device: sw1.id }, { port_number: 2 });
+    const apEth = entry('port:ap1/eth0', 'port', 'eth0', { device: ap1.id }, {});
+    const pAccess = entry('port:sw2/5', 'port', '5', { device: sw2.id }, { port_number: 5 });
+    const v50 = entry('vlan:50', 'vlan', 'IOT', {}, { tag: 50 });
+    const eg = entry('egress:wan', 'egress', 'IPv4', {}, { family: 4, next_hop: '88.91.201.1', wan_addresses: ['88.91.201.37'] });
+    const recs = [sw1, sw2, ap1, pTrunk1, pTrunk2, pAp, apEth, pAccess, v50, eg];
+    const lns: Link[] = [
+      { id: 'c1', source: pTrunk1.id, target: pTrunk2.id, relation: 'cable', record_id: 'c1', status: 'documented' },
+      { id: 'c2', source: pAp.id, target: apEth.id, relation: 'cable', record_id: 'c2', status: 'documented' },
+    ];
+    const sightings: Sighting[] = [
+      {
+        id: 's-esp',
+        mac: 'a0:85:e3:27:79:74',
+        vendor: 'Espressif',
+        locally_administered: false,
+        host_id: null,
+        candidates: [],
+        last_seen: '2026-12-11T22:00:00Z',
+        evidence: [
+          { dataset: 'opnsense:leases', method: 'lease', ip: '10.1.50.210', name: '*', attachment: null, vlan: null, last_seen: '2026-12-11T22:00:00Z', active: true },
+          { dataset: 'opnsense:leases', method: 'lease', ip: '10.1.50.210', name: 'esp32c3-277974', attachment: null, vlan: null, last_seen: '2026-12-11T21:59:00Z', active: true },
+          { dataset: 'hasivo:fdb', method: 'fdb', ip: null, name: null, attachment: pTrunk1.id, vlan: 50, last_seen: '2026-12-11T22:00:00Z', active: true },
+          { dataset: 'hasivo:fdb', method: 'fdb', ip: null, name: null, attachment: pAp.id, vlan: 50, last_seen: '2026-12-11T22:00:00Z', active: true },
+        ],
+      },
+      {
+        id: 's-isp',
+        mac: '78:fe:3d:a2:31:e8',
+        vendor: 'Juniper Networks',
+        locally_administered: false,
+        host_id: null,
+        candidates: [],
+        last_seen: '2026-12-11T22:00:00Z',
+        evidence: [
+          { dataset: 'opnsense:arp', method: 'arp', ip: '88.91.201.1', name: null, attachment: null, vlan: null, last_seen: '2026-12-11T22:00:00Z', active: true },
+          { dataset: 'opnsense:ndp', method: 'ndp', ip: 'fe80::7afe:3dff:fea2:31e8%igc0', name: null, attachment: null, vlan: null, last_seen: '2026-12-11T22:00:00Z', active: true },
+        ],
+      },
+    ];
+
+    const summary = summarizeUnidentifiedSightings(sightings, recs, lns);
+    const esp = summary.find(r => r.sighting.id === 's-esp')!;
+    assert.equal(esp.hostname, 'esp32c3-277974');
+    assert.equal(esp.vendor, 'Espressif');
+    assert.deepEqual(esp.vlans, [{ tag: 50, name: 'IOT' }]);
+    assert.equal(esp.locations.length, 1);
+    assert.equal(esp.locations[0].label, 'via u7-livingroom');
+
+    const isp = summary.find(r => r.sighting.id === 's-isp')!;
+    assert.equal(isp.hintNote, 'ISP / WAN upstream gateway');
+    assert.equal(isp.locations[0].label, 'Router (igc0)');
   });
 });

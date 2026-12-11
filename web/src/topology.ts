@@ -1182,3 +1182,247 @@ export function buildVlanSwitchMatrix(records: Entry[]): {
 
   return { switches, rows };
 }
+
+export type UnidentifiedHostLocation = {
+  label: string;
+  recordId: string | null;
+  kind: 'wifi' | 'wired' | 'ap-uplink' | 'trunk' | 'wan';
+  active: boolean;
+};
+
+export type UnidentifiedHostSource = {
+  key: string;
+  label: string;
+  active: boolean;
+  title: string;
+};
+
+export type UnidentifiedHostRow = {
+  sighting: Sighting;
+  active: boolean;
+  hostname: string | null;
+  hintNote: string | null;
+  vendor: string | null;
+  locallyAdministered: boolean;
+  ips: string[];
+  ipsActive: boolean;
+  vlans: Array<{ tag: number; name: string | null }>;
+  locations: UnidentifiedHostLocation[];
+  sources: UnidentifiedHostSource[];
+  lastSeen: string;
+};
+
+const SOURCE_META: Record<string, { label: string; title: string }> = {
+  wifi: { label: 'Wi-Fi', title: 'Wireless client association reported by Wi-Fi controller' },
+  lease: { label: 'DHCP', title: 'DHCP lease assigned by OPNsense' },
+  arp: { label: 'ARP', title: 'IPv4 neighbor seen in router ARP table' },
+  ndp: { label: 'IPv6 NDP', title: 'IPv6 neighbor seen in router NDP table' },
+  fdb: { label: 'Switch MAC', title: 'MAC address learned in switch forwarding table (FDB)' },
+};
+
+function isLocallyAdministeredMac(mac: string): boolean {
+  const first = Number.parseInt(mac.replace(/[^0-9a-f]/gi, '').slice(0, 2), 16);
+  return Number.isFinite(first) && (first & 0x02) !== 0;
+}
+
+export function summarizeUnidentifiedSightings(
+  sightings: Sighting[],
+  records: Entry[],
+  links: Link[],
+): UnidentifiedHostRow[] {
+  const activeRecords = records.filter(r => !r.data.retired);
+  const byId = new Map(activeRecords.map(r => [r.id, r]));
+  const adj = buildCableAdjacency(links, false);
+
+  // Classify switch ports into leaf-AP uplinks vs inter-switch/router trunks (same logic as physicalPlacement)
+  const deviceCablePeers = new Map<string, Set<string>>();
+  const portTrace = new Map<string, ReturnType<typeof tracePortToFarDevice>>();
+  for (const port of activeRecords) {
+    if (port.kind !== 'port' || !port.refs.device || !adj.has(port.id)) continue;
+    const found = tracePortToFarDevice(port.id, byId, adj);
+    if (found) {
+      portTrace.set(port.id, found);
+      const peers = deviceCablePeers.get(port.refs.device) ?? new Set<string>();
+      peers.add(found.farDevice.id);
+      deviceCablePeers.set(port.refs.device, peers);
+    }
+  }
+  const trunkPorts = new Set<string>();
+  const leafApByPort = new Map<string, Entry>();
+  for (const [portId, found] of portTrace) {
+    if (!found) continue;
+    const far = found.farDevice;
+    const farPeers = deviceCablePeers.get(far.id)?.size ?? 0;
+    if (far.kind === 'device' && far.data.role === 'ap' && farPeers <= 1) {
+      leafApByPort.set(portId, far);
+    } else {
+      trunkPorts.add(portId);
+    }
+  }
+
+  // Index VLAN names, gateway IPs, and WAN/ISP next-hop IPs for helpful hints
+  const vlanNameByTag = new Map<number, string>();
+  const gatewayIps = new Set<string>();
+  const wanIps = new Set<string>();
+  const wanNextHops = new Set<string>();
+  for (const r of activeRecords) {
+    if (r.kind === 'vlan' && r.data.tag != null) {
+      vlanNameByTag.set(Number(r.data.tag), r.name);
+    }
+    if (r.kind === 'network') {
+      const gw = r.data.gateway ?? r.data.documented_gateway;
+      if (typeof gw === 'string' && gw) gatewayIps.add(gw.replace(/.*\(|\).*/g, '').trim());
+    }
+    if (r.kind === 'egress') {
+      if (typeof r.data.next_hop === 'string' && r.data.next_hop) wanNextHops.add(r.data.next_hop);
+      for (const field of ['wan_addresses', 'nat_addresses'] as const) {
+        const list = r.data[field];
+        if (Array.isArray(list)) {
+          for (const ip of list) if (typeof ip === 'string' && ip) wanIps.add(ip);
+        }
+      }
+    }
+  }
+
+  const cleanHostHint = (raw: string | null | undefined): string | null => {
+    const val = (raw ?? '').trim();
+    if (!val || val === '*' || val === '?' || val === 'unknown') return null;
+    return val;
+  };
+
+  const formatPortLabel = (portId: string): string => {
+    const port = byId.get(portId);
+    if (!port) return portId;
+    const dev = port.refs.device ? byId.get(port.refs.device) : undefined;
+    return dev ? `${dev.name} · ${shortPortName(port)}` : port.name;
+  };
+
+  return sightings
+    .filter(s => !s.host_id)
+    .map(sighting => {
+      const evs = sighting.evidence;
+      const activeEvs = evs.filter(e => e.active);
+      const isActive = activeEvs.length > 0;
+
+      // Best hostname hint: prefer active lease/DHCP, then any active name, then historical lease/any
+      const hostname =
+        activeEvs.filter(e => e.method === 'lease').map(e => cleanHostHint(e.name)).find(Boolean)
+        ?? activeEvs.map(e => cleanHostHint(e.name)).find(Boolean)
+        ?? evs.filter(e => e.method === 'lease').map(e => cleanHostHint(e.name)).find(Boolean)
+        ?? evs.map(e => cleanHostHint(e.name)).find(Boolean)
+        ?? null;
+
+      // Deduplicated IPs (prefer active IPs; fall back to historical if inactive)
+      const activeIpSet = new Set(activeEvs.map(e => e.ip).filter((x): x is string => Boolean(x)));
+      const allIpSet = new Set(evs.map(e => e.ip).filter((x): x is string => Boolean(x)));
+      const ipsActive = activeIpSet.size > 0;
+      const ips = [...(ipsActive ? activeIpSet : allIpSet)].sort(compareValues);
+
+      // Helpful hint when unnamed
+      let hintNote: string | null = null;
+      if (!hostname) {
+        if (ips.some(ip => wanNextHops.has(ip))) hintNote = 'ISP / WAN upstream gateway';
+        else if (ips.some(ip => wanIps.has(ip))) hintNote = 'Router WAN interface';
+        else if (ips.some(ip => gatewayIps.has(ip))) hintNote = 'Router / VLAN gateway';
+      }
+
+      // Deduplicated VLANs (prefer active VLANs; fall back to historical)
+      const activeVlanSet = new Set(activeEvs.map(e => e.vlan).filter((v): v is number => v != null));
+      const allVlanSet = new Set(evs.map(e => e.vlan).filter((v): v is number => v != null));
+      const vlans = [...(activeVlanSet.size ? activeVlanSet : allVlanSet)]
+        .sort((a, b) => a - b)
+        .map(tag => ({ tag, name: vlanNameByTag.get(tag) ?? null }));
+
+      // Physical locations: prefer Wi-Fi > access switch ports > leaf AP uplinks > trunk uplinks > WAN interface
+      const wifiMap = new Map<string, UnidentifiedHostLocation>();
+      const wiredMap = new Map<string, UnidentifiedHostLocation>();
+      const apUplinkMap = new Map<string, UnidentifiedHostLocation>();
+      const trunkMap = new Map<string, UnidentifiedHostLocation>();
+
+      const inspectEvs = isActive ? activeEvs : evs;
+      for (const ev of inspectEvs) {
+        if (!ev.attachment) continue;
+        const target = byId.get(ev.attachment);
+        if (!target) continue;
+        if (ev.method === 'wifi' && target.kind === 'device') {
+          wifiMap.set(target.id, {
+            label: `Wi-Fi · ${target.name}`,
+            recordId: target.id,
+            kind: 'wifi',
+            active: ev.active,
+          });
+        } else if (ev.method === 'fdb' && target.kind === 'port') {
+          const leafAp = leafApByPort.get(target.id);
+          if (leafAp) {
+            apUplinkMap.set(leafAp.id, {
+              label: `via ${leafAp.name}`,
+              recordId: leafAp.id,
+              kind: 'ap-uplink',
+              active: ev.active,
+            });
+          } else if (!trunkPorts.has(target.id)) {
+            wiredMap.set(target.id, {
+              label: formatPortLabel(target.id),
+              recordId: target.id,
+              kind: 'wired',
+              active: ev.active,
+            });
+          } else {
+            trunkMap.set(target.id, {
+              label: `${formatPortLabel(target.id)} (uplink)`,
+              recordId: target.id,
+              kind: 'trunk',
+              active: ev.active,
+            });
+          }
+        }
+      }
+
+      let locations: UnidentifiedHostLocation[];
+      if (wifiMap.size) locations = [...wifiMap.values()];
+      else if (wiredMap.size) locations = [...wiredMap.values()];
+      else if (apUplinkMap.size) locations = [...apUplinkMap.values()];
+      else if (trunkMap.size) locations = [...trunkMap.values()].slice(0, 2);
+      else if (ips.some(ip => ip.includes('%') || wanIps.has(ip) || wanNextHops.has(ip))) {
+        const ifaceMatch = ips.map(ip => /%([a-z0-9._-]+)/i.exec(ip)?.[1]).find(Boolean);
+        locations = [{
+          label: ifaceMatch ? `Router (${ifaceMatch})` : 'Router WAN',
+          recordId: null,
+          kind: 'wan',
+          active: isActive,
+        }];
+      } else {
+        locations = [];
+      }
+
+      // Deduplicated human-readable observation sources
+      const sourceMap = new Map<string, UnidentifiedHostSource>();
+      for (const ev of evs) {
+        const meta = SOURCE_META[ev.method] ?? { label: ev.method.toUpperCase(), title: ev.dataset };
+        const existing = sourceMap.get(ev.method);
+        if (!existing || (ev.active && !existing.active)) {
+          sourceMap.set(ev.method, {
+            key: ev.method,
+            label: meta.label,
+            active: ev.active,
+            title: meta.title,
+          });
+        }
+      }
+
+      return {
+        sighting,
+        active: isActive,
+        hostname,
+        hintNote,
+        vendor: sighting.vendor ?? null,
+        locallyAdministered: sighting.locally_administered ?? isLocallyAdministeredMac(sighting.mac),
+        ips,
+        ipsActive,
+        vlans,
+        locations,
+        sources: [...sourceMap.values()].sort((a, b) => Number(b.active) - Number(a.active) || a.label.localeCompare(b.label)),
+        lastSeen: sighting.last_seen,
+      };
+    });
+}

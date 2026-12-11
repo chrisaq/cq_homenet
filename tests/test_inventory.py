@@ -1143,5 +1143,53 @@ def test_patch_panel_dual_side_and_wall_jack_connect(client):
     assert front_res.json()["id"] not in by_id2
 
 
+def test_delete_wiki_only_network_and_oui_lookup(client):
+    assert login(client).status_code == 200
+    legacy_net = store.record("network", "Legacy phone subnet", "10.1.7.0/24", cidr="10.1.7.0/24")
+    live_net = store.record("network", "MAIN", "10.1.5.0/24", cidr="10.1.5.0/24")
+    with store.connect(write=True) as db:
+        store.insert(db, "wiki", legacy_net, store.now())
+        store.insert(db, "wiki", live_net, store.now())
+        store.insert(db, "opnsense:interfaces", live_net, store.now())
+        store.save_observations(
+            db,
+            [
+                store.Observation(scope="homelab", mac="a0:85:e3:27:79:74", method="arp", ip="10.1.50.210"),
+                store.Observation(scope="homelab", mac="6e:72:15:f2:33:db", method="lease", ip="10.1.90.104", name="iPhone"),
+            ],
+            "opnsense:arp",
+            store.now(),
+        )
+
+    # Wiki-only unused network can be deleted cleanly
+    res = client.delete(f"/api/v1/inventory/{legacy_net.id}", headers=HEADERS)
+    assert res.status_code == 200, res.text
+    assert client.get(f"/api/v1/inventory/{legacy_net.id}").status_code == 404
+
+    # Live collector network cannot be deleted directly
+    assert client.delete(f"/api/v1/inventory/{live_net.id}", headers=HEADERS).status_code == 404
+
+    # Sightings include vendor + locally_administered enrichment
+    sights = {s["mac"]: s for s in client.get("/api/v1/sightings?unidentified=true").json()}
+    assert sights["a0:85:e3:27:79:74"]["vendor"] == "Espressif"
+    assert sights["a0:85:e3:27:79:74"]["locally_administered"] is False
+    assert sights["6e:72:15:f2:33:db"]["vendor"] is None
+    assert sights["6e:72:15:f2:33:db"]["locally_administered"] is True
+
+    # On-demand OUI lookup endpoint
+    esp = client.get("/api/v1/oui/lookup", params={"q": "a0:85:e3:27:79:74"})
+    assert esp.status_code == 200
+    assert esp.json()["vendor"] == "Espressif"
+    assert esp.json()["prefix"] == "a0:85:e3"
+    assert esp.json()["locally_administered"] is False
+
+    laa = client.get("/api/v1/oui/lookup", params={"q": "6e-72-15"})
+    assert laa.status_code == 200
+    assert laa.json()["vendor"] is None
+    assert laa.json()["locally_administered"] is True
+    assert client.get("/api/v1/oui/lookup", params={"q": "123"}).status_code == 422
+
+
+
 
 
