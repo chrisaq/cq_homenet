@@ -154,7 +154,8 @@ def main() -> None:
     import uvicorn
 
     host = os.environ.get("HOMENET_PUSHER_HOST", "0.0.0.0")
-    port = int(os.environ.get("HOMENET_PUSHER_PORT", "8081"))
+    raw_port = os.environ.get("HOMENET_PUSHER_LISTEN_PORT", "8081")
+    port = int(raw_port) if raw_port.isdigit() else 8081
     uvicorn.run(app, host=host, port=port)
 
 
