@@ -5,12 +5,14 @@
   import { compareValues, vlanColor, type UnidentifiedHostRow } from '../topology';
 
   let {
-    rows, byId, viewer, onIdentify, onOpen,
+    rows, byId, viewer, opnsenseWriteEnabled = false, onIdentify, onRegisterOpnsense, onOpen,
   }: {
     rows: UnidentifiedHostRow[];
     byId: Map<string, Entry>;
     viewer: Viewer;
+    opnsenseWriteEnabled?: boolean;
     onIdentify: (sighting: Sighting) => void;
+    onRegisterOpnsense?: (row: UnidentifiedHostRow) => void;
     onOpen: (id: string) => void;
   } = $props();
 
@@ -340,7 +342,16 @@
             <td>
               <div class="unknown-actions">
                 {#if viewer.role === 'admin'}
-                  <button type="button" class="primary unknown-id-btn" onclick={() => onIdentify(row.sighting)}>Identify</button>
+                  {#if onRegisterOpnsense}
+                    <button
+                      type="button"
+                      class="primary unknown-id-btn"
+                      disabled={!opnsenseWriteEnabled}
+                      title={opnsenseWriteEnabled ? 'Create DHCP reservation & DNS override in OPNsense Dnsmasq' : 'Configure OPNsense write credentials (homenet-writer) to enable pushing hosts'}
+                      onclick={() => onRegisterOpnsense(row)}
+                    >Register in OPNsense</button>
+                  {/if}
+                  <button type="button" class="light unknown-id-btn" onclick={() => onIdentify(row.sighting)}>Identify locally</button>
                 {/if}
                 <button
                   type="button"

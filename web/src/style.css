@@ -701,6 +701,36 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 .unknown-evidence-subtable th, .unknown-evidence-subtable td { padding: 6px 10px; }
 .claim-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; color: #36505a; }
 
+/* Two-way push modals */
+.heading-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.push-modal { width: min(640px, 100%); }
+.push-form { display: grid; gap: 12px; }
+.push-form label { display: grid; gap: 5px; font-size: 13px; font-weight: 550; color: #2b444d; }
+.push-form input, .push-form select {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: #fff; font-weight: 450;
+}
+.push-presets { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.push-vlan-checks { display: flex; flex-wrap: wrap; gap: 7px; }
+.push-vlan-check {
+  display: inline-flex !important; align-items: center; gap: 6px; padding: 6px 10px;
+  border: 1px solid var(--border); border-radius: 7px; background: #fbfdfd; font-size: 12.5px; cursor: pointer;
+}
+.push-vlan-check.is-native { opacity: 0.6; background: #f2f6f7; cursor: default; }
+.push-diff-box { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #fff; }
+.push-diff-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; background: #f6fafb; border-bottom: 1px solid var(--border-subtle); font-size: 13px;
+}
+.push-diff-table { width: 100%; font-size: 13px; }
+.push-diff-table th, .push-diff-table td { padding: 7px 11px; text-align: left; }
+.push-ops { padding: 7px 12px; border-top: 1px solid var(--border-subtle); background: #fafcfd; }
+.push-warnings { display: grid; gap: 8px; }
+.push-warning { padding: 9px 11px; border-radius: 8px; font-size: 13px; line-height: 1.4; }
+.push-warning.sev-warn { background: #fff8eb; border: 1px solid #e7c98a; color: #6a4a0c; }
+.push-warning.sev-danger { background: #fdf0ee; border: 1px solid #df9b92; color: #8c2317; }
+.push-warning.sev-info { background: #eef6fa; border: 1px solid #bcd9e6; color: #1c4d63; }
+.push-danger-check { color: #8c2317 !important; font-weight: 650 !important; }
+
 @media (max-width: 1020px) {
   .fp-main-split { grid-template-columns: 1fr; }
   .fp-sidebar { border-left: none; border-top: 1px solid var(--border); max-height: 300px; }

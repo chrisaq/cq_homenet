@@ -297,5 +297,94 @@ def main():
     run("opnsense")
 
 
+class OpnsenseWriteError(ValueError):
+    """Raised when OPNsense rejects a Dnsmasq host mutation or reconfigure."""
+
+
+def normalize_dnsmasq_host_row(row: dict) -> dict[str, str]:
+    raw_macs = [
+        mac for part in re.split(r"[ ,]+", str(first(row, "hwaddr", "mac") or ""))
+        if (mac := store.normalized_mac(part))
+    ]
+    raw_ips = [
+        ip for part in re.split(r"[ ,]+", str(first(row, "ip", "address") or ""))
+        if (ip := address(part))
+    ]
+    return {
+        "uuid": str(row.get("uuid") or ""),
+        "host": str(first(row, "host", "hostname", "name") or "").strip(),
+        "domain": str(row.get("domain") or "").strip(),
+        "ip": ",".join(raw_ips),
+        "hwaddr": ",".join(raw_macs),
+        "descr": str(first(row, "descr", "description") or "").strip(),
+    }
+
+
+async def list_dnsmasq_hosts(client) -> list[dict[str, str]]:
+    rows = await pages(client, "/api/dnsmasq/settings/search_host")
+    normalized = [normalize_dnsmasq_host_row(row) for row in rows if row.get("uuid")]
+    return sorted(normalized, key=lambda item: (item["host"].lower(), item["domain"].lower(), item["uuid"]))
+
+
+def _check_opnsense_result(payload: object, expected: set[str], action: str) -> dict:
+    if not isinstance(payload, dict):
+        raise OpnsenseWriteError(f"Unexpected OPNsense response for {action}")
+    result = str(payload.get("result") or payload.get("status") or "").strip().lower()
+    if result in expected:
+        return payload
+    validations = payload.get("validations")
+    if isinstance(validations, dict) and validations:
+        details = "; ".join(f"{k}: {v}" for k, v in validations.items())
+        raise OpnsenseWriteError(f"OPNsense validation failed for {action}: {details}")
+    raise OpnsenseWriteError(f"OPNsense rejected {action} (result={result or 'unknown'})")
+
+
+async def add_dnsmasq_host(
+    client,
+    *,
+    host: str,
+    domain: str,
+    ip: str,
+    hwaddr: str = "",
+    descr: str = "",
+) -> str:
+    payload = {"host": {"host": host, "domain": domain, "ip": ip, "hwaddr": hwaddr, "descr": descr}}
+    response = await client.post("/api/dnsmasq/settings/add_host", json=payload)
+    response.raise_for_status()
+    body = _check_opnsense_result(response.json(), {"saved"}, "add_host")
+    uid = str(body.get("uuid") or "").strip()
+    if not uid:
+        raise OpnsenseWriteError("OPNsense saved host without returning a UUID")
+    return uid
+
+
+async def update_dnsmasq_host(
+    client,
+    uuid: str,
+    *,
+    host: str,
+    domain: str,
+    ip: str,
+    hwaddr: str = "",
+    descr: str = "",
+) -> None:
+    payload = {"host": {"host": host, "domain": domain, "ip": ip, "hwaddr": hwaddr, "descr": descr}}
+    response = await client.post(f"/api/dnsmasq/settings/set_host/{uuid}", json=payload)
+    response.raise_for_status()
+    _check_opnsense_result(response.json(), {"saved"}, f"set_host/{uuid}")
+
+
+async def delete_dnsmasq_host(client, uuid: str) -> None:
+    response = await client.post(f"/api/dnsmasq/settings/del_host/{uuid}", json={})
+    response.raise_for_status()
+    _check_opnsense_result(response.json(), {"deleted"}, f"del_host/{uuid}")
+
+
+async def reconfigure_dnsmasq(client) -> None:
+    response = await client.post("/api/dnsmasq/service/reconfigure", json={})
+    response.raise_for_status()
+    _check_opnsense_result(response.json(), {"ok", "reconfigured", "saved"}, "service/reconfigure")
+
+
 if __name__ == "__main__":
     main()

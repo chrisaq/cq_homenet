@@ -5,7 +5,9 @@
   import FloorPlanView from './components/floorplan/FloorPlanView.svelte';
   import InventoryTable from './components/InventoryTable.svelte';
   import type { FloorPlanSnapshot } from './siteplan/schema.ts';
+  import OpnsenseHostModal, { type OpnsenseHostDraft } from './components/OpnsenseHostModal.svelte';
   import PatchPanelView from './components/PatchPanelView.svelte';
+  import PortVlanModal, { type PortVlanDraft } from './components/PortVlanModal.svelte';
   import RecordDrawer from './components/RecordDrawer.svelte';
   import RecordEditor from './components/RecordEditor.svelte';
   import SourcesView from './components/SourcesView.svelte';
@@ -16,10 +18,11 @@
   import {
     buildLogicalArchitecture, buildPatchPanelViews, buildPhysicalBackbone,
     buildSwitchPortViews, buildVlanSwitchMatrix, summarizeUnidentifiedSightings, vlanColor,
+    type SwitchPortGroup, type SwitchPortItem, type UnidentifiedHostRow,
   } from './topology';
   import {
     api, ApiError, date, display, PHYSICAL_KINDS, statusTone, title,
-    type Entry, type RecordItem, type Sighting, type Snapshot, type Viewer,
+    type Entry, type PushCapabilities, type PushSwitchCapability, type RecordItem, type Sighting, type Snapshot, type Viewer,
   } from './api';
 
   const sections = [
@@ -50,6 +53,9 @@
   let viewer = $state<Viewer | null>(null);
   let snapshot = $state<Snapshot | null>(null);
   let floorplan = $state<FloorPlanSnapshot | null>(null);
+  let pushCaps = $state<PushCapabilities | null>(null);
+  let opnsenseDraft = $state<OpnsenseHostDraft | null>(null);
+  let portVlanDraft = $state<PortVlanDraft | null>(null);
   let floorplanFocusId = $state<string | null>(null);
   let checking = $state(true);
   let section = $state(sections[0]);
@@ -137,12 +143,14 @@
 
   async function reload() {
     try {
-      const [overviewData, floorplanData] = await Promise.all([
+      const [overviewData, floorplanData, capsData] = await Promise.all([
         api<Snapshot>('/overview'),
         api<FloorPlanSnapshot>('/floorplan').catch(() => null),
+        api<PushCapabilities>('/push/capabilities').catch(() => null),
       ]);
       snapshot = overviewData;
       floorplan = floorplanData;
+      pushCaps = capsData;
     } catch (exception) {
       if (exception instanceof ApiError && exception.status === 401) viewer = null;
       throw exception;
@@ -238,6 +246,96 @@
     firewallImport = false;
     error = '';
     void tick().then(() => drawerEl?.focus({ preventScroll: true }));
+  }
+
+  function openRegisterOpnsenseFromSighting(row: UnidentifiedHostRow) {
+    const cleanName = (row.hostname ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 63);
+    const firstVlan = row.vlans[0]?.tag;
+    const matchedNet = firstVlan != null
+      ? all.find(r => r.kind === 'network' && !r.data.retired && r.refs.vlan === `vlan:${firstVlan}` && typeof r.data.cidr === 'string' && r.data.cidr.includes('.'))
+      : undefined;
+    const observedIpv4 = row.ips.find(x => x.includes('.')) ?? null;
+    opnsenseDraft = {
+      action: 'create',
+      host: cleanName,
+      domain: pushCaps?.default_domain ?? 'int.kotelett.no',
+      ip: matchedNet ? '' : (observedIpv4 ?? ''),
+      hwaddr: row.sighting.mac,
+      descr: row.vendor ? `${row.hostname || 'Host'} (${row.vendor})` : (row.hostname ?? ''),
+      initialNetworkId: matchedNet?.id,
+      observedIp: observedIpv4,
+      vendor: row.vendor,
+      locallyAdministered: row.locallyAdministered,
+    };
+  }
+
+  function openNewOpnsenseHost() {
+    opnsenseDraft = {
+      action: 'create',
+      host: '',
+      domain: pushCaps?.default_domain ?? 'int.kotelett.no',
+      ip: '',
+      hwaddr: '',
+      descr: '',
+    };
+  }
+
+  function openEditOpnsenseRecord(rec: Entry, action: 'update' | 'delete') {
+    const uuid = rec.id.includes(':') ? rec.id.slice(rec.id.indexOf(':') + 1) : rec.id;
+    const pairedDns = rec.kind === 'dns' ? rec : byId.get(`dns:${uuid}`);
+    const pairedRes = rec.kind === 'reservation' ? rec : byId.get(`reservation:${uuid}`);
+    const ips = Array.isArray(pairedRes?.data.ips)
+      ? pairedRes!.data.ips.join(',')
+      : Array.isArray(pairedDns?.data.ips)
+        ? pairedDns!.data.ips.join(',')
+        : '';
+    const macs = Array.isArray(pairedRes?.data.macs) ? pairedRes!.data.macs.join(',') : '';
+    opnsenseDraft = {
+      action,
+      uuid,
+      host: String(pairedDns?.data.hostname ?? rec.name ?? ''),
+      domain: String(pairedDns?.data.domain ?? pushCaps?.default_domain ?? 'int.kotelett.no'),
+      ip: ips,
+      hwaddr: macs,
+      descr: String(rec.data.notes ?? rec.data.descr ?? ''),
+    };
+  }
+
+  function openPortVlanFromSwitch(group: SwitchPortGroup, port: SwitchPortItem, cap: PushSwitchCapability) {
+    if (port.portNumber == null) return;
+    portVlanDraft = {
+      device: cap.device,
+      deviceName: group.device.name,
+      portNumber: port.portNumber,
+      portName: port.displayName,
+      pvid: port.pvid,
+      untagged: port.untagged,
+      tagged: port.tagged,
+      capability: cap,
+    };
+  }
+
+  function openPortVlanFromRecord(port: Entry, cap: PushSwitchCapability) {
+    const num = typeof port.data.port_number === 'number'
+      ? port.data.port_number
+      : Number(/\d+$/.exec(port.name)?.[0] ?? 0);
+    if (!Number.isInteger(num) || num < 1) return;
+    const dev = port.refs.device ? byId.get(port.refs.device) : undefined;
+    const pvidRaw = Number(port.data.pvid);
+    portVlanDraft = {
+      device: cap.device,
+      deviceName: dev?.name ?? cap.device,
+      portNumber: num,
+      portName: port.name,
+      pvid: Number.isInteger(pvidRaw) && pvidRaw > 0 ? pvidRaw : null,
+      untagged: Array.isArray(port.data.untagged) ? port.data.untagged.map(Number).filter(Number.isFinite) : [],
+      tagged: Array.isArray(port.data.tagged) ? port.data.tagged.map(Number).filter(Number.isFinite) : [],
+      capability: cap,
+    };
   }
 
   function showHostOnMap(mode: 'physical' | 'logical', id: string) {
@@ -358,12 +456,23 @@
               {:else}Find devices, DHCP leases, reservations, and DNS records.{/if}
             </p>
           </div>
-          {#if viewer.role === 'admin' && ['physical', 'inventory', 'logical'].includes(section.id)}
-            <button type="button" class="primary" onclick={() => beginEdit()}>Add inventory</button>
-          {/if}
-          {#if viewer.role === 'admin' && section.id === 'firewall'}
-            <button type="button" class="primary" onclick={() => { firewallImport = true; importText = ''; draft = null; claim = null; error = ''; }}>Import snapshot</button>
-          {/if}
+          <div class="heading-actions">
+            {#if viewer.role === 'admin' && (section.id === 'inventory' || section.id === 'unknown')}
+              <button
+                type="button"
+                class="primary"
+                disabled={!pushCaps?.opnsense_dnsmasq}
+                title={pushCaps?.opnsense_dnsmasq ? 'Create a host override / DHCP static reservation directly on OPNsense Dnsmasq' : 'Configure OPNsense write credentials (homenet-writer) to enable pushing hosts'}
+                onclick={openNewOpnsenseHost}
+              >+ Add OPNsense host</button>
+            {/if}
+            {#if viewer.role === 'admin' && ['physical', 'inventory', 'logical'].includes(section.id)}
+              <button type="button" class={section.id === 'inventory' ? 'light' : 'primary'} onclick={() => beginEdit()}>Add inventory</button>
+            {/if}
+            {#if viewer.role === 'admin' && section.id === 'firewall'}
+              <button type="button" class="primary" onclick={() => { firewallImport = true; importText = ''; draft = null; claim = null; error = ''; }}>Import snapshot</button>
+            {/if}
+          </div>
         </div>
 
         {#if error && !drawerOpen}<p class="error" role="alert">{error}</p>{/if}
@@ -415,7 +524,9 @@
                 {links}
                 {viewer}
                 selectedId={selected}
+                switchPushCaps={pushCaps?.switches ?? []}
                 onOpen={open}
+                onEditPortVlan={openPortVlanFromSwitch}
                 onReload={reload}
                 onRun={run}
                 onNotice={msg => { notice = msg; }}
@@ -569,7 +680,9 @@
             rows={unknownSummary}
             {byId}
             {viewer}
+            opnsenseWriteEnabled={Boolean(pushCaps?.opnsense_dnsmasq)}
             onIdentify={beginClaim}
+            onRegisterOpnsense={openRegisterOpnsenseFromSighting}
             onOpen={open}
           />
         {:else}
@@ -639,9 +752,11 @@
           </form>
         {:else if current}
           <RecordDrawer
-            {current} {all} {byId} {links} {sightings} {viewer}
+            {current} {all} {byId} {links} {sightings} {viewer} {pushCaps}
             canGoBack={historyStack.length > 0}
             onBack={goBack} onOpen={open} onEdit={beginEdit}
+            onEditOpnsenseHost={openEditOpnsenseRecord}
+            onEditPortVlanRecord={openPortVlanFromRecord}
             onReload={reload} onRun={run} onNotice={msg => { notice = msg; }}
             onShowOnMap={showHostOnMap}
             onShowOnFloorPlan={showOnFloorPlan}
@@ -649,6 +764,31 @@
           />
         {/if}
       </aside>
+    {/if}
+
+    {#if opnsenseDraft}
+      <OpnsenseHostModal
+        draft={opnsenseDraft}
+        {all}
+        defaultDomain={pushCaps?.default_domain ?? 'int.kotelett.no'}
+        onClose={() => { opnsenseDraft = null; }}
+        onApplied={async msg => {
+          await reload();
+          notice = msg;
+        }}
+      />
+    {/if}
+
+    {#if portVlanDraft}
+      <PortVlanModal
+        draft={portVlanDraft}
+        {all}
+        onClose={() => { portVlanDraft = null; }}
+        onApplied={async msg => {
+          await reload();
+          notice = msg;
+        }}
+      />
     {/if}
   </div>
 {/if}

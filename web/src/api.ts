@@ -26,6 +26,55 @@ export type OuiLookup = {
   locally_administered: boolean;
   multicast: boolean;
 };
+export type PushSwitchCapability = {
+  device: string;
+  record_id: string;
+  driver: string;
+  dataset: string;
+  supports_tagged_only: boolean;
+};
+export type PushCapabilities = {
+  opnsense_dnsmasq: boolean;
+  default_domain: string;
+  switches: PushSwitchCapability[];
+  pusher_configured: boolean;
+  pusher_error: string | null;
+};
+export type PushWarning = {
+  severity: 'info' | 'warn' | 'danger';
+  code: string;
+  message: string;
+};
+export type PushDiffLine = {
+  field: string;
+  before: unknown;
+  after: unknown;
+};
+export type PushPlan = {
+  id: string;
+  target_kind: 'opnsense:dnsmasq_host' | 'switch:port_vlan';
+  target_id: string;
+  action: 'create' | 'update' | 'delete' | 'set_vlan';
+  status: string;
+  actor: string;
+  created_at: string;
+  applied_at: string | null;
+  fingerprint: string;
+  desired: Record<string, unknown>;
+  before: Record<string, unknown>;
+  after: Record<string, unknown> | null;
+  diff: PushDiffLine[];
+  warnings: PushWarning[];
+  error: string | null;
+};
+export type NextIpSuggestion = {
+  network_id: string;
+  cidr: string;
+  suggested_ip: string | null;
+  in_dhcp_pool: boolean;
+  pools: Array<{ start: string; end: string }>;
+  used_count: number;
+};
 export type Snapshot = { as_of: string; records: Entry[]; sources: Source[]; sightings: Sighting[]; topology: { nodes: Entry[]; edges: Link[] } };
 export type Viewer = { username: string; role: 'admin' | 'viewer' };
 export type Sort = { column: number; descending: boolean } | null;

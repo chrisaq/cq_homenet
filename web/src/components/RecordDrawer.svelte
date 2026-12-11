@@ -1,13 +1,13 @@
 <script lang="ts">
   import {
     api, date, display, EDITABLE_KINDS, labelOf, PHYSICAL_KINDS, title,
-    type Entry, type Link, type Sighting, type Sort, type Viewer,
+    type Entry, type Link, type PushCapabilities, type PushSwitchCapability, type Sighting, type Sort, type Viewer,
   } from '../api';
   import { buildCableAdjacency, compareValues, effectivePortLink, formatSpeed, tracePortToFarDevice } from '../topology';
 
   let {
-    current, all, byId, links, sightings, viewer, canGoBack,
-    onBack, onOpen, onEdit, onDeleted, onReload, onShowOnMap, onShowOnFloorPlan, onRun, onNotice,
+    current, all, byId, links, sightings, viewer, canGoBack, pushCaps = null,
+    onBack, onOpen, onEdit, onEditOpnsenseHost, onEditPortVlanRecord, onDeleted, onReload, onShowOnMap, onShowOnFloorPlan, onRun, onNotice,
   }: {
     current: Entry;
     all: Entry[];
@@ -16,9 +16,12 @@
     sightings: Sighting[];
     viewer: Viewer;
     canGoBack: boolean;
+    pushCaps?: PushCapabilities | null;
     onBack: () => void;
     onOpen: (id: string) => void;
     onEdit: (entry: Entry) => void;
+    onEditOpnsenseHost?: (entry: Entry, action: 'update' | 'delete') => void;
+    onEditPortVlanRecord?: (port: Entry, cap: PushSwitchCapability) => void;
     onDeleted: () => Promise<void>;
     onReload: () => Promise<void>;
     onShowOnMap: (mode: 'physical' | 'logical', id: string) => void;
@@ -67,6 +70,13 @@
   );
   const identifiedMacs = $derived(Array.isArray(current.data.identified_macs)
     ? current.data.identified_macs.filter((m): m is string => typeof m === 'string') : []);
+  const isOpnsenseHostRecord = $derived(
+    current.dataset === 'opnsense:hosts' && (current.kind === 'reservation' || current.kind === 'dns'),
+  );
+  const currentPortPushCap = $derived.by(() => {
+    if (current.kind !== 'port' || !current.refs.device || !pushCaps) return null;
+    return pushCaps.switches.find(c => c.record_id === current.refs.device) ?? null;
+  });
 
   const trace = $derived.by(() => {
     if (!['jack', 'port', 'cable'].includes(current.kind)) return [];
@@ -546,6 +556,19 @@
 
   {#if current.alternatives.length}
     <details><summary>Other records for this ID</summary><pre>{JSON.stringify(current.alternatives, null, 2)}</pre></details>
+  {/if}
+
+  {#if viewer.role === 'admin' && isOpnsenseHostRecord && pushCaps?.opnsense_dnsmasq && onEditOpnsenseHost}
+    <div class="form-actions">
+      <button class="primary" type="button" onclick={() => onEditOpnsenseHost(current, 'update')}>Edit in OPNsense</button>
+      <button class="light" type="button" onclick={() => onEditOpnsenseHost(current, 'delete')}>Delete from OPNsense</button>
+    </div>
+  {/if}
+
+  {#if viewer.role === 'admin' && currentPortPushCap && onEditPortVlanRecord}
+    <div class="form-actions">
+      <button class="primary" type="button" onclick={() => onEditPortVlanRecord(current, currentPortPushCap!)}>Push VLANs to switch</button>
+    </div>
   {/if}
 
   {#if viewer.role === 'admin' && isEditable}

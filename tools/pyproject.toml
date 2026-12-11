@@ -13,6 +13,7 @@ cq_homenet_unifi = "homenet_tools.unifi:main"
 cq_homenet_edgeswitch = "homenet_tools.edgeswitch:main"
 cq_homenet_horaco = "homenet_tools.horaco:main"
 cq_homenet_hasivo = "homenet_tools.hasivo:main"
+cq_homenet_pusher = "homenet_tools.pusher:main"
 cq_homenet_export = "homenet_tools.exporter:main"
 
 [build-system]

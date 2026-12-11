@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from homenet_tools.models import Capture
 
-from . import floorplan, oui, review, store
+from . import floorplan, oui, push, review, store
 from .store import Entry, Kind, Record
 
 passwords = PasswordHash.recommended()
@@ -846,6 +846,63 @@ def inventory_export(payload: ExportSelection, user: Identity = Depends(admin)) 
             return review.export(db, payload.ids)
     except ValueError as exc:
         raise import_error(exc) from exc
+
+
+@app.get("/api/v1/push/capabilities", dependencies=[Depends(identity)])
+async def push_capabilities():
+    with store.connect() as db:
+        return await push.get_capabilities(db)
+
+
+@app.get("/api/v1/push/history")
+def push_history(user: Identity = Depends(identity), limit: int = Query(50, ge=1, le=500)):
+    if user.role != "admin":
+        raise HTTPException(403, "Admin access required")
+    with store.connect() as db:
+        return push.list_history(db, limit=limit)
+
+
+@app.get("/api/v1/push/opnsense/next-ip")
+def push_opnsense_next_ip(network_id: str = Query(..., min_length=1, max_length=200), user: Identity = Depends(identity)):
+    if user.role != "admin":
+        raise HTTPException(403, "Admin access required")
+    try:
+        with store.connect() as db:
+            return push.suggest_next_ip(db, network_id)
+    except push.PushError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/v1/push/opnsense/hosts/plan")
+async def push_opnsense_host_plan(payload: push.OpnsenseHostPlanRequest, user: Identity = Depends(admin)):
+    try:
+        return await push.plan_opnsense_host(payload, user.username)
+    except push.PushError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/v1/push/switches/port-vlan/plan")
+async def push_switch_port_vlan_plan(payload: push.SwitchPortVlanPlanRequest, user: Identity = Depends(admin)):
+    try:
+        return await push.plan_switch_port_vlan(payload, user.username)
+    except push.PushError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/v1/push/{plan_id}/apply")
+async def push_apply(plan_id: str, payload: push.ApplyPlanRequest, user: Identity = Depends(admin)):
+    try:
+        return await push.apply_plan(plan_id, payload, user.username)
+    except push.PushError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/v1/push/{plan_id}/rollback-plan")
+async def push_rollback_plan(plan_id: str, user: Identity = Depends(admin)):
+    try:
+        return await push.create_rollback_plan(plan_id, user.username)
+    except push.PushError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 @app.get("/api/v1/audit")

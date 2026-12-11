@@ -32,4 +32,14 @@
             <pattern>api/firewall/migration/download_rules</pattern>
         </patterns>
     </page-cq-homenet-read>
+    <page-cq-homenet-dnsmasq-write>
+        <name>Homenet: Dnsmasq host writes</name>
+        <patterns>
+            <pattern>api/dnsmasq/settings/get_host/*</pattern>
+            <pattern>api/dnsmasq/settings/add_host</pattern>
+            <pattern>api/dnsmasq/settings/set_host/*</pattern>
+            <pattern>api/dnsmasq/settings/del_host/*</pattern>
+            <pattern>api/dnsmasq/service/reconfigure</pattern>
+        </patterns>
+    </page-cq-homenet-dnsmasq-write>
 </acl>

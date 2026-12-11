@@ -382,7 +382,9 @@ def test_opnsense_exact_acl_and_legacy_csv():
     from homenet_tools.opnsense import legacy_firewall
 
     acl = ElementTree.parse(Path("deploy/opnsense/ACL.xml"))
-    paths = [element.text for element in acl.iter("pattern")]
+    read_block = acl.find("page-cq-homenet-read")
+    assert read_block is not None
+    paths = [element.text for element in read_block.iter("pattern")]
     egress_paths = {
         "api/diagnostics/interface/get_routes",
         "api/routing/settings/search_gateway",
@@ -399,6 +401,16 @@ def test_opnsense_exact_acl_and_legacy_csv():
     assert len(previous_paths) == 20
     assert all(path.startswith("api/") and "*" not in path.removesuffix("?current=*&rowCount=*") for path in paths)
     assert sum(path.endswith("?current=*&rowCount=*") for path in previous_paths) == 8
+    write_block = acl.find("page-cq-homenet-dnsmasq-write")
+    assert write_block is not None
+    write_paths = [element.text for element in write_block.iter("pattern")]
+    assert set(write_paths) == {
+        "api/dnsmasq/settings/get_host/*",
+        "api/dnsmasq/settings/add_host",
+        "api/dnsmasq/settings/set_host/*",
+        "api/dnsmasq/settings/del_host/*",
+        "api/dnsmasq/service/reconfigure",
+    }
     text = "@uuid,action,interface,direction,source_net,destination_net,description\na,pass,lan,in,any,any,One\n"
     result = legacy_firewall(text, 1)
     assert result.records[0].id == "rule:opnsense/legacy/a"

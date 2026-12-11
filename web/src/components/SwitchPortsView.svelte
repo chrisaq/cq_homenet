@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { api, labelOf, type Entry, type Link, type Viewer } from '../api';
+  import { api, labelOf, type Entry, type Link, type PushSwitchCapability, type Viewer } from '../api';
   import { vlanColor, type SwitchPortGroup, type SwitchPortItem } from '../topology';
 
   let {
-    groups, all, byId, links, viewer, selectedId, onOpen, onReload, onRun, onNotice,
+    groups, all, byId, links, viewer, selectedId, switchPushCaps = [], onOpen, onEditPortVlan, onReload, onRun, onNotice,
   }: {
     groups: SwitchPortGroup[];
     all: Entry[];
@@ -11,11 +11,15 @@
     links: Link[];
     viewer: Viewer;
     selectedId: string | null;
+    switchPushCaps?: PushSwitchCapability[];
     onOpen: (id: string) => void;
+    onEditPortVlan?: (group: SwitchPortGroup, port: SwitchPortItem, cap: PushSwitchCapability) => void;
     onReload: () => Promise<void>;
     onRun: (action: () => Promise<void>) => Promise<void>;
     onNotice: (message: string) => void;
   } = $props();
+
+  const pushCapByDevice = $derived(new Map(switchPushCaps.map(c => [c.record_id, c])));
 
   let selectedSwitch = $state('');
   let activeOnly = $state(true);
@@ -155,6 +159,7 @@
 <div class="switch-grid">
   {#each visibleGroups as group (group.device.id)}
     {@const shownPorts = group.ports.filter(portVisible)}
+    {@const pushCap = pushCapByDevice.get(group.device.id)}
     <section class="card switch-card" class:highlight={selectedId === group.device.id}>
       <header>
         <div>
@@ -217,6 +222,14 @@
                       </span>
                     {/if}
                     {#if port.pvid == null && !port.untagged.length && !port.tagged.length}<span class="muted">—</span>{/if}
+                    {#if isAdmin && pushCap && port.portNumber != null && onEditPortVlan}
+                      <button
+                        type="button"
+                        class="lane-mini-btn"
+                        title="Push VLAN changes to {group.device.name} port {port.displayName}"
+                        onclick={() => onEditPortVlan(group, port, pushCap)}
+                      >✎</button>
+                    {/if}
                   </div>
                 </td>
                 <td>
