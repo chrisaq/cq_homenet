@@ -978,7 +978,7 @@ def test_floorplan_validation_and_colocated_placements(client):
     assert client.delete("/api/v1/inventory/device:sw1", headers=HEADERS).status_code == 200
     assert client.get("/api/v1/floorplan").json()["placements"] == []
 
-    # Removing a level in PUT /floorplan prunes orphaned placements on that level
+    # Removing a level in PUT /floorplan parks orphaned placements on that level
     assert client.put(
         "/api/v1/placements/device:ap1",
         headers=HEADERS,
@@ -1205,3 +1205,35 @@ def test_delete_wiki_only_network_and_oui_lookup(client):
 
 
 
+
+
+def test_floorplan_switch_preserves_placements_and_validators(client, monkeypatch):
+    from homenet import floorplan as fp
+    fp.reset_sync_cache()
+    monkeypatch.setenv("HOMENET_SITEPLAN_URL", "http://siteplan.test")
+    plan = _sample_siteplan()
+    plan["fixtures"][0]["kind"] = "sofa"
+    plan["walls"][0]["thickness_m"] = 0.01
+    state = dict(id="home", revision=1, plan=plan)
+    seen = []
+
+    def response(req):
+        seen.append(req.headers.get("If-None-Match"))
+        return httpx.Response(200, json=state, headers={"etag": str(state["revision"])})
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as http, store.connect(write=True) as db:
+        def sync():
+            return fp.snapshot(db, force_sync=True, client=http)
+
+        assert sync().revision == 1
+        fp.set_placement(db, "device:one", fp.DevicePlacementInput(
+            level_id="lvl_house_1", x_m=1, y_m=2, location_segments=["Office"]), "admin")
+        state.update(revision=2, plan={"version":2})
+        assert sync().stale
+        assert sync().revision == 1
+        assert seen[-1] == "1"
+        state.update(revision=3, id="cabin", plan=plan)
+        assert sync().placements == []
+        fp.reset_sync_cache()
+        state.update(revision=4, id="home")
+        assert sync().placements[0].record_id == "device:one"

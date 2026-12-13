@@ -418,11 +418,11 @@ function renderZonePolygonSvg(
   const isNested = Boolean(zone.parent_id);
   const isOverlay = !isNested && (zone.kind === 'custom' || zone.kind === 'outdoor');
   const isHi = !ghost && highlightedZoneId === zone.id;
-  const fill = tint?.fill || zone.color || st.fill;
+  const fill = escapeXml(tint?.fill || zone.color || st.fill);
   const opacity = tint?.opacity != null
     ? tint.opacity.toFixed(2)
     : (isOverlay ? '0.18' : isNested ? '0.52' : '0.92');
-  const stroke = isHi ? '#20635c' : (tint?.stroke || st.stroke);
+  const stroke = isHi ? '#20635c' : escapeXml(tint?.stroke || st.stroke);
   const sw = isHi ? '0.11' : (isOverlay ? '0.065' : isNested ? '0.048' : '0.038');
   const dash = (isNested || isOverlay || st.dash) ? ` stroke-dasharray="${st.dash ?? '0.14 0.09'}"` : '';
   return `<g class="fp-zone-g" data-zone-id="${escapeXml(zone.id)}"><polygon points="${polygonPointsAttr(zone.polygon)}" fill="${fill}" fill-opacity="${opacity}" stroke="${stroke}" stroke-width="${sw}"${dash} /></g>`;
@@ -442,7 +442,7 @@ function renderZoneLabelSvg(
   const minY = Math.min(...zone.polygon.map(p => p[1]));
   const maxY = Math.max(...zone.polygon.map(p => p[1]));
   const minX = Math.min(...zone.polygon.map(p => p[0]));
-  const halo = tint?.fill || zone.color || st.fill;
+  const halo = escapeXml(tint?.fill || zone.color || st.fill);
   const parts: string[] = [];
   if (isOverlay) {
     parts.push(`<text x="${(minX + 0.35).toFixed(3)}" y="${(minY + 0.42).toFixed(3)}" text-anchor="start" dominant-baseline="middle" font-size="0.25" font-weight="700" letter-spacing="0.01" fill="${st.label}" paint-order="stroke" stroke="#ffffff" stroke-width="0.1" stroke-linejoin="round" pointer-events="none">${escapeXml(zone.name)} · ${area.toFixed(0)} m²</text>`);

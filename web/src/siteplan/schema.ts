@@ -136,6 +136,7 @@ export type DevicePlacement = {
 export type FloorPlanSnapshot = {
   plan: SitePlan | null;
   placements: DevicePlacement[];
+  orphaned?: DevicePlacement[];
   updated_at: string | null;
   updated_by: string | null;
   plan_id?: string | null;

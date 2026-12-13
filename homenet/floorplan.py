@@ -114,7 +114,7 @@ class SiteBounds(BaseModel):
     width_m: float = Field(gt=0, le=5000)
     height_m: float = Field(gt=0, le=5000)
     north_deg: float = Field(default=0.0, ge=-360, le=360)
-    grid_m: float = Field(default=0.5, gt=0, le=10)
+    grid_m: float = Field(default=0.5, gt=0, le=50)
 
 
 class Building(BaseModel):
@@ -145,11 +145,12 @@ class Opening(BaseModel):
 
 
 class Wall(BaseModel):
+    material: str | None = Field(default=None, max_length=64)
     id: str = Field(min_length=1, max_length=120)
     level_id: str = Field(min_length=1, max_length=120)
     a: Point2D
     b: Point2D
-    thickness_m: float = Field(default=0.14, gt=0.01, le=2.0)
+    thickness_m: float = Field(default=0.14, ge=0.01, le=2.0)
     kind: Literal["exterior", "interior", "fence", "retaining"] = "interior"
     openings: list[Opening] = Field(default_factory=list, max_length=64)
 
@@ -172,7 +173,15 @@ class Zone(BaseModel):
 class Fixture(BaseModel):
     id: str = Field(min_length=1, max_length=120)
     level_id: str = Field(min_length=1, max_length=120)
-    kind: Literal["stairs", "table", "desk", "rack", "shelf", "cabinet", "bed", "counter", "tree", "panel"]
+    kind: Literal[
+        "stairs", "fireplace", "pillar",
+        "sofa", "armchair", "tv", "table", "bed", "wardrobe",
+        "counter", "stove", "sink", "fridge", "dishwasher", "washer",
+        "toilet", "shower", "bathtub", "vanity",
+        "desk", "shelf", "cabinet",
+        "rack", "panel", "heater", "charger",
+        "car", "tree", "grill", "pool",
+    ]
     label: str = Field(default="", max_length=120)
     x_m: float
     y_m: float
@@ -216,6 +225,7 @@ class DevicePlacement(DevicePlacementInput):
 
 class FloorPlanSnapshot(BaseModel):
     plan: SitePlan | None = None
+    orphaned: list[DevicePlacement] = Field(default_factory=list)
     placements: list[DevicePlacement] = Field(default_factory=list)
     updated_at: str | None = None
     updated_by: str | None = None
@@ -324,7 +334,7 @@ def get_floorplan(db) -> tuple[SitePlan | None, str | None, str | None]:
     return SitePlan.model_validate_json(row["payload"]), row["updated_at"], row["updated_by"]
 
 
-def save_floorplan(db, plan: SitePlan, actor: str) -> tuple[SitePlan, str]:
+def save_floorplan(db, plan: SitePlan, actor: str, *, property_id: str | None = None) -> tuple[SitePlan, str]:
     validate_plan(plan)
     at = store.now()
     previous = db.execute("SELECT payload FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()
@@ -336,10 +346,25 @@ def save_floorplan(db, plan: SitePlan, actor: str) -> tuple[SitePlan, str]:
         updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
         (PLAN_ID, plan.version, encoded, at, actor),
     )
+    # Legacy placements belong to the first synchronized property.
+    old_id = db.execute("SELECT property_id FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()[0]
+    current = property_id or old_id or ""
+    if not old_id and current:
+        db.execute("UPDATE parked_placements SET property_id=? WHERE property_id=''", (current,))
+    db.execute("UPDATE floorplans SET property_id=?, sync_info=NULL WHERE id=?", (current, PLAN_ID))
     valid_levels = {lvl.id for lvl in plan.levels}
-    for row in db.execute("SELECT record_id, level_id FROM device_placements").fetchall():
-        if row["level_id"] not in valid_levels:
+    for row in db.execute("SELECT * FROM device_placements").fetchall():
+        if (old_id and old_id != current) or row["level_id"] not in valid_levels:
+            db.execute("INSERT OR REPLACE INTO parked_placements VALUES (?,?,?)",
+                       (old_id or current, row["record_id"], json.dumps(dict(row))))
             db.execute("DELETE FROM device_placements WHERE record_id=?", (row["record_id"],))
+    for row in db.execute("SELECT * FROM parked_placements WHERE property_id=?", (current,)).fetchall():
+        data = json.loads(row["payload"])
+        if data["level_id"] in valid_levels:
+            db.execute("""INSERT OR IGNORE INTO device_placements
+                (record_id,level_id,x_m,y_m,z_m,mount,attrs,location_path,location_segments,updated_at)
+                VALUES (:record_id,:level_id,:x_m,:y_m,:z_m,:mount,:attrs,:location_path,:location_segments,:updated_at)""", data)
+            db.execute("DELETE FROM parked_placements WHERE property_id=? AND record_id=?", (current, row["record_id"]))
     store.audit(db, actor, "edit-floorplan", PLAN_ID, previous["payload"] if previous else None, encoded)
     return plan, at
 
@@ -409,6 +434,8 @@ def set_placement(db, record_id: str, payload: DevicePlacementInput, actor: str)
         (record_id, payload.level_id, payload.x_m, payload.y_m, payload.z_m, payload.mount,
          json.dumps(attrs), location_path, json.dumps(segments), at),
     )
+    db.execute("""DELETE FROM parked_placements WHERE record_id=? AND property_id=(
+        SELECT property_id FROM floorplans WHERE id=?)""", (record_id, PLAN_ID))
     saved = DevicePlacement(
         record_id=record_id,
         level_id=payload.level_id,
@@ -453,15 +480,23 @@ def sync_from_upstream(db, *, force: bool = False, client: httpx.Client | None =
             _sync_state.update({"url": endpoint, "etag": None, "plan_id": None, "revision": None, "last_check": 0.0})
 
         cached_plan, _, _ = get_floorplan(db)
+        row = db.execute("SELECT sync_info FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()
+        info = json.loads(row[0]) if row and row[0] else {}
+        if info.get("endpoint") != store.digest(endpoint):
+            info = {}
+        if not info or _sync_state["etag"] != info.get("etag"):
+            _sync_state["last_check"] = 0.0
+        _sync_state.update(etag=info.get("etag"), plan_id=info.get("plan_id"), revision=info.get("revision"))
         if not force and cached_plan is not None and (now_mono - float(_sync_state["last_check"])) < SYNC_TTL_SECONDS:
             return False, None
 
-        headers: dict[str, str] = {}
+        headers: dict[str, str] = {"X-Siteplan-Consumer": "cq_homenet"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
         if cached_plan is not None and _sync_state["etag"]:
             headers["If-None-Match"] = str(_sync_state["etag"])
 
+        _sync_state["last_check"] = 0.0
         own_client = client is None
         http = client or httpx.Client(timeout=8.0)
         try:
@@ -472,7 +507,7 @@ def sync_from_upstream(db, *, force: bool = False, client: httpx.Client | None =
             if own_client:
                 http.close()
 
-        if resp.status_code == 304:
+        if resp.status_code == 304 and "If-None-Match" in headers:
             _sync_state["last_check"] = time.monotonic()
             return False, None
         if resp.status_code != 200:
@@ -489,22 +524,22 @@ def sync_from_upstream(db, *, force: bool = False, client: httpx.Client | None =
                 plan_id = None
                 revision = None
 
-            _sync_state["etag"] = resp.headers.get("etag")
-            _sync_state["plan_id"] = plan_id
-            _sync_state["revision"] = revision
-            _sync_state["last_check"] = time.monotonic()
-
-            if raw_plan is None:
-                return False, None
-
+            if raw_plan is None or (plan_id is not None and not isinstance(plan_id, str)):
+                raise ValueError("Invalid plan envelope")
+            if revision is not None and type(revision) is not int:
+                raise ValueError("Invalid revision")
             parsed = validate_plan(SitePlan.model_validate(raw_plan))
         except Exception as exc:
             return True, f"Invalid siteplan from upstream: {exc}"
 
         encoded = parsed.model_dump_json()
-        prev_row = db.execute("SELECT payload FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()
-        if not prev_row or prev_row["payload"] != encoded:
-            save_floorplan(db, parsed, "siteplan-sync")
+        prev_row = db.execute("SELECT payload,property_id FROM floorplans WHERE id=?", (PLAN_ID,)).fetchone()
+        if not prev_row or prev_row["property_id"] != (plan_id or store.digest(endpoint)) or prev_row["payload"] != encoded:
+            save_floorplan(db, parsed, "siteplan-sync", property_id=plan_id or store.digest(endpoint))
+        info = dict(etag=resp.headers.get("etag"), plan_id=plan_id, revision=revision)
+        db.execute("UPDATE floorplans SET sync_info=? WHERE id=?",
+                   (json.dumps(dict(info, endpoint=store.digest(endpoint))), PLAN_ID))
+        _sync_state.update(**info, last_check=time.monotonic())
         return False, None
 
 
@@ -520,6 +555,9 @@ def snapshot(db, *, force_sync: bool = False, client: httpx.Client | None = None
     return FloorPlanSnapshot(
         plan=plan,
         placements=list_placements(db),
+        orphaned=[_placement_from_row(json.loads(row[0])) for row in db.execute(
+            "SELECT payload FROM parked_placements WHERE property_id=(SELECT property_id FROM floorplans WHERE id=?)",
+            (PLAN_ID,))],
         updated_at=updated_at,
         updated_by=updated_by,
         plan_id=plan_id,

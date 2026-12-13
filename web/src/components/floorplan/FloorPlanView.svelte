@@ -1292,6 +1292,18 @@
               <p class="muted fp-hint">No devices placed on the floor plan yet.</p>
             {/each}
 
+            {#each floorplan?.orphaned ?? [] as old (old.record_id)}
+              <div class="fp-device-row">
+                <span>{byId.get(old.record_id)?.name ?? old.record_id} · Missing floor {old.level_id} · {old.location_path}</span>
+                {#if viewer.role === 'admin'}
+                  <button class="light fp-btn-xs" onclick={() => {
+                    placingRecordId = old.record_id;
+                    pickSpotMode = true;
+                    activeCluster = null;
+                  }}>Reassign</button>
+                {/if}
+              </div>
+            {/each}
             <h5 class="fp-side-heading">Unplaced ({unplacedDevices.length})</h5>
             {#each unplacedDevices.slice(0, 60) as dev (dev.id)}
               <div class="fp-device-row">

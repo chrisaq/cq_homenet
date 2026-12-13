@@ -701,6 +701,7 @@ def remove(identifier: str, user: Identity = Depends(admin)):
             raise HTTPException(409, "Record still has references")
         db.execute("DELETE FROM records WHERE dataset IN ('local', 'wiki') AND id=?", (identifier,))
         db.execute("DELETE FROM physical_locations WHERE record_id=?", (identifier,))
+        db.execute("DELETE FROM parked_placements WHERE record_id=?", (identifier,))
         db.execute("DELETE FROM device_placements WHERE record_id=?", (identifier,))
         store.audit(db, user.username, "remove", identifier, target_row["payload"])
     return {"status": "ok"}

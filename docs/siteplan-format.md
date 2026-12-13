@@ -186,3 +186,16 @@ To integrate in `../chains-automation`:
 1. Copy or publish `web/src/siteplan/` into `chains-automation/web/src/siteplan/`.
 2. Extend Go `Placement` (ADR 0004) with optional spatial fields (`LevelID`, `XM`, `YM`, `ZM`, `Mount`) alongside the existing `Location []string` (which maps 1:1 to `location_segments`).
 3. Render the same `siteplan.v1.json` in SolidJS 2.0 using `decomposeWall()`, `ZONE_STYLES`, `resolveOverlappingZones()`, `clusterPlacedItems()`, and `exportSitePlanSvg()`.
+
+
+## Managed plan synchronization
+
+Run the database migration through 0007 before starting this version.
+Existing placements are associated with the first synchronized property. Check
+the configured property before upgrading. Changing properties parks placements
+in SQLite, including when both maps use the same floor ID. Missing floors
+appear under Reassign and returning floors recover their previous coordinates.
+Saving a new placement replaces that device's parked location on this property.
+The upstream ETag and revision are committed alongside the validated geometry.
+Walls can include an optional material name. The backend accepts all 30 Studio
+fixture kinds and 1 cm walls.
